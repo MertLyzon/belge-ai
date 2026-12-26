@@ -1,6 +1,6 @@
 [package]
 name = "folio"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local-first, privacy-focused document & runbook AI desktop assistant"
 authors = ["Mert Ayturk"]
 edition = "2021"
