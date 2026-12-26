@@ -5,9 +5,16 @@ import { LoaderCircle, TriangleAlert } from "lucide-react";
 type PdfPreviewProps = {
   data: ArrayBuffer;
   pageNumber: number;
+  loadingLabel?: string;
+  errorLabel?: string;
 };
 
-export default function PdfPreview({ data, pageNumber }: PdfPreviewProps) {
+export default function PdfPreview({
+  data,
+  pageNumber,
+  loadingLabel = "Rendering page…",
+  errorLabel = "Could not render PDF page. Switch to the Text tab instead.",
+}: PdfPreviewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
@@ -91,8 +98,8 @@ export default function PdfPreview({ data, pageNumber }: PdfPreviewProps) {
 
   return (
     <div className="pdf-preview" ref={containerRef}>
-      {status === "loading" && <div className="preview-status"><LoaderCircle className="spinner" size={22} /><span>Sayfa hazırlanıyor…</span></div>}
-      {status === "error" && <div className="preview-status error"><TriangleAlert size={22} /><span>PDF sayfası görüntülenemedi. Metin görünümünü kullanabilirsin.</span></div>}
+      {status === "loading" && <div className="preview-status"><LoaderCircle className="spinner" size={22} /><span>{loadingLabel}</span></div>}
+      {status === "error" && <div className="preview-status error"><TriangleAlert size={22} /><span>{errorLabel}</span></div>}
       <canvas ref={canvasRef} className={status === "ready" ? "ready" : ""} />
     </div>
   );

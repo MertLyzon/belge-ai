@@ -1,4 +1,4 @@
-import type { PdfPage, SearchResult } from "./documentStore";
+import type { ChatMessage, Citation, PdfPage, SearchResult } from "./documentStore";
 
 const stopWords = new Set([
   "acaba", "ama", "ancak", "bana", "belge", "belgenin", "bir", "bu", "da", "daha", "de",
@@ -90,14 +90,23 @@ export function looksLikeRunbook(pages: PdfPage[]) {
   return signals.filter((signal) => signal.test(text)).length >= 3;
 }
 
-export function suggestedQuestions(pages: PdfPage[]) {
+export function suggestedQuestions(pages: PdfPage[], lang: "en" | "tr" = "en") {
+  if (lang === "tr") {
+    if (looksLikeCv(pages)) {
+      return ["Bu CV kime ait?", "Adayın deneyimleri neler?", "Hangi becerilere sahip?"];
+    }
+    if (looksLikeRunbook(pages)) {
+      return ["Hangi portlar ve komutlar kullanılıyor?", "Sorun giderme adımları neler?", "Eskalasyon ve SLA kuralları ne?"];
+    }
+    return ["Bu belgenin içeriği ne?", "Belgedeki önemli bilgileri çıkar", "Önemli tarih ve süreleri bul"];
+  }
   if (looksLikeCv(pages)) {
-    return ["Bu CV kime ait?", "Adayın deneyimleri neler?", "Hangi becerilere sahip?"];
+    return ["Who is this résumé for?", "What is their work experience?", "What skills are listed?"];
   }
   if (looksLikeRunbook(pages)) {
-    return ["Hangi portlar ve komutlar kullanılıyor?", "Sorun giderme adımları neler?", "Eskalasyon ve SLA kuralları ne?"];
+    return ["What ports and commands are used?", "What is the troubleshooting order?", "What are the SLA and escalation rules?"];
   }
-  return ["Bu belgenin içeriği ne?", "Belgedeki önemli bilgileri çıkar", "Önemli tarih ve süreleri bul"];
+  return ["Summarize this document", "List the key obligations or points", "Find important dates and deadlines"];
 }
 
 function intentFor(question: string, isCv: boolean) {
@@ -333,6 +342,28 @@ export function retrieveTopPassages(question: string, pages: PdfPage[], topK = 5
   return unique;
 }
 
+function buildCitations(
+  items: Array<{ page: number; text: string; docId?: string; docName?: string }>,
+  maxCount = 3,
+): Citation[] {
+  const seen = new Set<string>();
+  const citations: Citation[] = [];
+  for (const item of items) {
+    const key = `${item.docId ?? ""}:${item.page}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const snippet = item.text.replace(/\s+/g, " ").trim().slice(0, 140);
+    citations.push({
+      ...(item.docId ? { docId: item.docId } : {}),
+      ...(item.docName ? { docName: item.docName } : {}),
+      page: item.page,
+      snippet,
+    });
+    if (citations.length >= maxCount) break;
+  }
+  return citations;
+}
+
 function runbookAnswer(question: string, pages: PdfPage[]): SearchResult | undefined {
   const norm = normalize(question);
   const turkish = isTurkishQuestion(question);
@@ -340,15 +371,15 @@ function runbookAnswer(question: string, pages: PdfPage[]): SearchResult | undef
   const wantsCommands = concepts.commands.some((w) => norm.includes(normalize(w)));
 
   if (wantsPorts || wantsCommands) {
-    const portHits: Array<{ page: number; line: string }> = [];
-    const cmdHits: Array<{ page: number; line: string }> = [];
+    const portHits: Array<{ page: number; text: string }> = [];
+    const cmdHits: Array<{ page: number; text: string }> = [];
     for (const page of pages) {
       for (const line of pageLines(page)) {
         if (wantsPorts && /\b(tcp|udp|port\s*\d{2,5}|:\d{2,5}|\d{1,3}(?:\.\d{1,3}){3})\b/i.test(line)) {
-          portHits.push({ page: page.number, line });
+          portHits.push({ page: page.number, text: line });
         }
         if (wantsCommands && /\b(netdoctor|python3?|ipconfig|ifconfig|curl|ping|nslookup|dig|systemctl|tracert|traceroute)\b/i.test(line)) {
-          cmdHits.push({ page: page.number, line });
+          cmdHits.push({ page: page.number, text: line });
         }
       }
     }
@@ -356,19 +387,22 @@ function runbookAnswer(question: string, pages: PdfPage[]): SearchResult | undef
     if (combined.length) {
       const seen = new Set<string>();
       const uniqueLines = combined.filter((item) => {
-        const key = normalize(item.line);
+        const key = normalize(item.text);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       });
       const primaryPage = uniqueLines[0].page;
-      const prefix = turkish ? "Runbook'ta geçen ilgili teknik detaylar: " : "Relevant technical details from the runbook: ";
+      const prefix = turkish ? "Runbook'ta geçen ilgili teknik detaylar: " : "Key technical details from the runbook: ";
+      const pageTag = turkish ? "s." : "p.";
       return {
-        answer: prefix + uniqueLines.slice(0, 4).map((i) => `${i.line} (s.${i.page})`).join(" · "),
+        answer: prefix + uniqueLines.slice(0, 4).map((i) => `${i.text} (${pageTag} ${i.page})`).join(" · "),
         page: primaryPage,
-        excerpt: pages.find((p) => p.number === primaryPage)?.text.slice(0, 1800) ?? uniqueLines[0].line,
+        excerpt: pages.find((p) => p.number === primaryPage)?.text.slice(0, 1800) ?? uniqueLines[0].text,
         terms: queryTerms(question),
         kind: "direct",
+        citations: buildCitations(uniqueLines, 3),
+        scope: "document",
       };
     }
   }
@@ -396,8 +430,8 @@ function extractiveAnswer(question: string, pages: PdfPage[]): SearchResult {
     return {
       answer: isTurkishQuestion(question)
         ? "Bu bilgi belgede açıkça yer almıyor veya soruyu mevcut metinle güvenilir biçimde eşleştiremedim. Kişi, bölüm ya da konu adını belirterek tekrar deneyebilirsin."
-        : "I couldn't reliably match that question to the document. Try including a person, section, or topic name.",
-      page: fallback?.number ?? 1, excerpt: fallback?.text.slice(0, 1200) ?? "", terms, kind: "not-found",
+        : "I couldn't reliably match that question to the document. Try including a specific keyword, section, or topic name.",
+      page: fallback?.number ?? 1, excerpt: fallback?.text.slice(0, 1200) ?? "", terms, kind: "not-found", scope: "document",
     };
   }
   const support = ranked.find((row) => row.page === best.page && row.text !== best.text && row.score > 0);
@@ -407,6 +441,8 @@ function extractiveAnswer(question: string, pages: PdfPage[]): SearchResult {
     excerpt: pages.find((page) => page.number === best.page)?.text.slice(0, 1800) ?? best.text,
     terms,
     kind: "extractive",
+    citations: buildCitations(ranked, 3),
+    scope: "document",
   };
 }
 
@@ -441,13 +477,21 @@ function summaryAnswer(question: string, pages: PdfPage[]): SearchResult {
     excerpt: pages.find((page) => page.number === first.page)?.text.slice(0, 1800) ?? answer,
     terms: queryTerms(question),
     kind: "direct",
+    citations: buildCitations(selected, 3),
+    scope: "document",
   };
 }
 
 export function answerQuestion(question: string, pages: PdfPage[]): SearchResult {
   if (looksLikeCv(pages)) {
     const direct = cvAnswer(question, pages);
-    if (direct) return direct;
+    if (direct) {
+      return {
+        ...direct,
+        citations: direct.citations ?? buildCitations([{ page: direct.page, text: direct.answer }], 1),
+        scope: "document",
+      };
+    }
   }
   if (looksLikeRunbook(pages)) {
     const runbookDirect = runbookAnswer(question, pages);
@@ -459,4 +503,226 @@ export function answerQuestion(question: string, pages: PdfPage[]): SearchResult
     return summaryAnswer(question, pages);
   }
   return extractiveAnswer(question, pages);
+}
+
+/**
+ * Split a Markdown or plain-text file into logical reader pages.
+ * Prefers `# ` / `## ` heading boundaries, falling back to ~2000-character blocks.
+ */
+export function parsePlainTextDocument(text: string): PdfPage[] {
+  const normalized = text.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return [];
+
+  const sections: string[] = [];
+  const rawLines = normalized.split("\n");
+  let current: string[] = [];
+  let currentLen = 0;
+
+  for (const line of rawLines) {
+    const isMajorHeading = /^#{1,2}\s+\S/.test(line.trim());
+    if (isMajorHeading && current.length > 0 && currentLen > 200) {
+      sections.push(current.join("\n").trim());
+      current = [line];
+      currentLen = line.length;
+    } else if (currentLen > 2000 && line.trim() === "") {
+      sections.push(current.join("\n").trim());
+      current = [];
+      currentLen = 0;
+    } else {
+      current.push(line);
+      currentLen += line.length + 1;
+    }
+  }
+  if (current.length > 0) {
+    const tail = current.join("\n").trim();
+    if (tail) sections.push(tail);
+  }
+
+  return sections.map((section, idx) => {
+    const lines = section.split("\n").map((l) => l.trim()).filter(Boolean);
+    const headings = lines
+      .filter((l) => /^#{1,4}\s+/.test(l) || (l.length <= 70 && l === l.toUpperCase() && /[A-ZÇĞİÖŞÜ]/.test(l)))
+      .map((l) => l.replace(/^#{1,4}\s+/, ""))
+      .slice(0, 12);
+    return {
+      number: idx + 1,
+      text: lines.join("\n"),
+      lines,
+      headings,
+    };
+  });
+}
+
+export type LibraryDocInput = {
+  id: string;
+  name: string;
+  pages: PdfPage[];
+};
+
+export type LibraryPassage = {
+  docId: string;
+  docName: string;
+  page: number;
+  text: string;
+  score: number;
+};
+
+export function retrieveAcrossLibrary(
+  question: string,
+  docs: LibraryDocInput[],
+  topK = 6,
+): LibraryPassage[] {
+  const terms = queryTerms(question);
+  if (!docs.length || !terms.length) return [];
+
+  const allRows: Array<{ docId: string; docName: string; page: number; text: string; isHeading?: boolean }> = [];
+  for (const doc of docs) {
+    for (const row of chunks(doc.pages)) {
+      allRows.push({ docId: doc.id, docName: doc.name, page: row.page, text: row.text });
+    }
+  }
+  if (!allRows.length) return [];
+
+  const k1 = 1.5;
+  const b = 0.75;
+  const tokenized = allRows.map((row) => {
+    const words = normalize(row.text).split(/\s+/).filter(Boolean);
+    const tf = new Map<string, number>();
+    for (const w of words) tf.set(w, (tf.get(w) ?? 0) + 1);
+    return { ...row, words, tf };
+  });
+  const totalDocs = tokenized.length;
+  const avgdl = tokenized.reduce((sum, d) => sum + d.words.length, 0) / Math.max(1, totalDocs);
+
+  const df = new Map<string, number>();
+  for (const term of terms) {
+    let count = 0;
+    for (const doc of tokenized) {
+      if (doc.words.some((w) => w === term || (term.length >= 5 && (w.startsWith(term) || term.startsWith(w))))) {
+        count += 1;
+      }
+    }
+    df.set(term, count);
+  }
+
+  const normalizedQuery = normalize(question);
+  const ranked = tokenized
+    .map((doc) => {
+      const dl = doc.words.length;
+      let score = 0;
+      for (const term of terms) {
+        const docFreq = df.get(term) ?? 0;
+        if (docFreq === 0) continue;
+        let freq = doc.tf.get(term) ?? 0;
+        if (freq === 0 && term.length >= 5) {
+          for (const [w, c] of doc.tf.entries()) {
+            if (w.startsWith(term) || term.startsWith(w)) freq += c * 0.65;
+          }
+        }
+        if (freq <= 0) continue;
+        const idf = Math.log(1 + (totalDocs - docFreq + 0.5) / (docFreq + 0.5));
+        score += idf * ((freq * (k1 + 1)) / (freq + k1 * (1 - b + b * (dl / avgdl))));
+      }
+      if (score > 0 && normalizedQuery.length >= 6 && normalize(doc.text).includes(normalizedQuery)) {
+        score *= 1.35;
+      }
+      return {
+        docId: doc.docId,
+        docName: doc.docName,
+        page: doc.page,
+        text: doc.text,
+        score,
+      };
+    })
+    .filter((row) => row.score > 0)
+    .sort((a, b) => b.score - a.score || b.text.length - a.text.length);
+
+  const unique: LibraryPassage[] = [];
+  for (const item of ranked) {
+    if (unique.length >= topK) break;
+    const norm = normalize(item.text);
+    const dup = unique.some((u) => {
+      if (u.docId !== item.docId) return false;
+      const uNorm = normalize(u.text);
+      return uNorm.includes(norm) || norm.includes(uNorm);
+    });
+    if (!dup) unique.push(item);
+  }
+  return unique;
+}
+
+export function answerAcrossLibrary(question: string, docs: LibraryDocInput[]): SearchResult {
+  const terms = queryTerms(question);
+  const turkish = isTurkishQuestion(question);
+  const passages = retrieveAcrossLibrary(question, docs, 6);
+  const best = passages[0];
+
+  if (!best) {
+    const firstDoc = docs[0];
+    const fallbackPage = firstDoc?.pages[0];
+    return {
+      answer: turkish
+        ? "Bu soruyla kütüphanedeki belgeler arasında güvenilir bir eşleşme bulunamadı. Daha özgül bir anahtar kelime deneyebilirsin."
+        : "I couldn't find a reliable match across your saved library. Try using more specific keywords.",
+      page: fallbackPage?.number ?? 1,
+      excerpt: fallbackPage?.text.slice(0, 1200) ?? "",
+      terms,
+      kind: "not-found",
+      citations: [],
+      scope: "library",
+    };
+  }
+
+  const pageTag = turkish ? "s." : "p.";
+  const summaryParts = passages
+    .slice(0, 3)
+    .map((p) => `${p.text} (${p.docName} · ${pageTag} ${p.page})`);
+
+  const bestDoc = docs.find((d) => d.id === best.docId);
+  const bestPageText = bestDoc?.pages.find((p) => p.number === best.page)?.text ?? best.text;
+
+  return {
+    answer: summaryParts.join("\n\n"),
+    page: best.page,
+    excerpt: bestPageText.slice(0, 1800),
+    terms,
+    kind: "extractive",
+    citations: buildCitations(passages, 4),
+    scope: "library",
+  };
+}
+
+export function formatConversationMarkdown(
+  docName: string,
+  summary: string,
+  messages: ChatMessage[],
+): string {
+  const date = new Date().toISOString().slice(0, 10);
+  const lines: string[] = [
+    `# ${docName}`,
+    "",
+    `_Exported from **Folio** on ${date} (100% local)_`,
+    "",
+  ];
+  if (summary.trim()) {
+    lines.push("## Summary", "", summary.trim(), "");
+  }
+  if (messages.length) {
+    lines.push("## Q&A Notes", "");
+    for (const msg of messages) {
+      lines.push(`### ${msg.question}`, "", msg.answer.trim(), "");
+      const cites = msg.citations?.length
+        ? msg.citations
+        : msg.kind !== "not-found"
+          ? [{ page: msg.page, snippet: "" }]
+          : [];
+      if (cites.length) {
+        const citeStr = cites
+          .map((c) => (c.docName ? `\`${c.docName} · p. ${c.page}\`` : `\`p. ${c.page}\``))
+          .join(", ");
+        lines.push(`> Sources: ${citeStr}`, "");
+      }
+    }
+  }
+  return lines.join("\n").trim() + "\n";
 }

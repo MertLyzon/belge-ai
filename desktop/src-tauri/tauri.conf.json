@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "BelgeAI",
-  "version": "0.6.0",
-  "identifier": "com.mertmac.belgeai",
+  "productName": "Folio",
+  "version": "1.0.0",
+  "identifier": "com.mertlyzon.folio",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,10 +12,10 @@
   "app": {
     "windows": [
       {
-        "title": "belge.ai",
-        "width": 1280,
-        "height": 820,
-        "minWidth": 720,
+        "title": "Folio",
+        "width": 1320,
+        "height": 840,
+        "minWidth": 760,
         "minHeight": 600,
         "center": true
       }
@@ -26,7 +26,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
+    "targets": "all",
     "macOS": {
       "signingIdentity": "-"
     },

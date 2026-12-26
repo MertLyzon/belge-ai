@@ -1,26 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp, BookOpenText, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clipboard,
-  FileImage, FilePlus2, FileSearch, FileText, FolderOpen, Highlighter, LoaderCircle,
-  LockKeyhole, MessageSquareText, PanelRightClose, PanelRightOpen,
-  RotateCcw, ScanText, Search, Sparkles, Trash2, Upload, X,
+  ArrowUp, BookMarked, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clipboard,
+  Download, FileImage, FilePlus2, FileSearch, FileText, FolderOpen, Highlighter, LoaderCircle,
+  LockKeyhole, MessageSquareText, Moon, PanelRightClose, PanelRightOpen,
+  RotateCcw, ScanText, Search, Sparkles, Sun, Trash2, Upload, X,
 } from "lucide-react";
 import "./App.css";
 import PdfPreview from "./PdfPreview";
-import { answerQuestion, queryTerms, retrieveTopPassages, suggestedQuestions } from "./chatEngine";
-import { askOllamaGrounded, checkOllamaStatus, type OllamaStatus } from "./ollamaClient";
 import {
-  deleteStoredDocument, getStoredDocument, listStoredDocuments, saveDocumentMessages,
-  saveStoredDocument, type ChatMessage, type PdfPage,
-  type StoredDocumentSummary,
+  answerAcrossLibrary, answerQuestion, formatConversationMarkdown, parsePlainTextDocument,
+  queryTerms, retrieveAcrossLibrary, retrieveTopPassages, suggestedQuestions,
+} from "./chatEngine";
+import {
+  deleteStoredDocument, getStoredDocument, listFullStoredDocuments, listStoredDocuments,
+  saveDocumentMessages, saveStoredDocument, type ChatMessage, type Citation,
+  type DocumentFileType, type PdfPage, type StoredDocumentSummary,
 } from "./documentStore";
+import { dict, type Lang } from "./i18n";
+import { askOllamaGrounded, checkOllamaStatus, type OllamaStatus } from "./ollamaClient";
 
 type AppStatus = "idle" | "processing" | "ready" | "error";
+type Theme = "light" | "dark";
+type QueryScope = "document" | "library";
 
 const stopWords = new Set([
   "acaba", "ama", "ancak", "bana", "belge", "belgenin", "bir", "bu", "da", "daha", "de",
   "diye", "en", "gibi", "hakkında", "hangi", "ile", "ise", "için", "mı", "mi", "mu", "mü",
   "ne", "nedir", "neler", "nasıl", "olan", "olarak", "ve", "veya", "şu", "çok",
+  "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has",
+  "not", "but", "you", "your", "can", "will", "into", "about", "which", "when", "where",
 ]);
 
 function tokenize(value: string) {
@@ -34,11 +42,11 @@ function sentences(value: string) {
     .map((sentence) => sentence.trim()).filter((sentence) => sentence.length > 30);
 }
 
-function makeSummary(pages: PdfPage[]) {
+function makeSummary(pages: PdfPage[], fallbackMsg: string) {
   const rows = pages.flatMap((page) =>
     sentences(page.text).map((text, index) => ({ text, order: page.number * 1000 + index })),
   );
-  if (!rows.length) return "Bu PDF’de özetlenebilecek seçilebilir metin bulunamadı.";
+  if (!rows.length) return fallbackMsg;
   const frequency = new Map<string, number>();
   tokenize(pages.map((page) => page.text).join(" ")).forEach((word) =>
     frequency.set(word, (frequency.get(word) ?? 0) + 1),
@@ -57,8 +65,20 @@ function topKeywords(pages: PdfPage[]) {
     frequency.set(word, (frequency.get(word) ?? 0) + 1),
   );
   return [...frequency.entries()].filter(([word]) => word.length > 4)
-    .sort((a, b) => b[1] - a[1]).slice(0, 5)
-    .map(([word]) => word.charAt(0).toLocaleUpperCase("tr") + word.slice(1));
+    .sort((a, b) => b[1] - a[1]).slice(0, 6)
+    .map(([word]) => word.charAt(0).toUpperCase() + word.slice(1));
+}
+
+function detectFileType(file: File): DocumentFileType | null {
+  const name = file.name.toLowerCase();
+  if (file.type === "application/pdf" || name.endsWith(".pdf")) return "pdf";
+  if (name.endsWith(".md") || name.endsWith(".markdown") || file.type === "text/markdown") return "markdown";
+  if (name.endsWith(".txt") || file.type === "text/plain") return "text";
+  return null;
+}
+
+function stripExtension(name: string) {
+  return name.replace(/\.(pdf|md|markdown|txt)$/i, "");
 }
 
 async function extractPdf(data: ArrayBuffer, onProgress: (current: number, total: number) => void) {
@@ -122,28 +142,36 @@ function highlightedText(text: string, terms: string[]) {
   );
 }
 
-function recentDate(timestamp: number) {
-  const date = new Date(timestamp);
-  const today = new Date();
-  if (date.toDateString() === today.toDateString()) {
-    return `Bugün ${date.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}`;
-  }
-  return date.toLocaleDateString("tr-TR", { day: "numeric", month: "short" });
-}
-
 function matchExcerpt(text: string, query: string) {
   const position = text.toLocaleLowerCase("tr").indexOf(query.trim().toLocaleLowerCase("tr"));
   if (position < 0) return text.slice(0, 110);
-  const start = Math.max(0, position - 42);
+  const start = Math.max(0, position - 38);
   const end = Math.min(text.length, position + query.length + 72);
   return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
 }
 
 function App() {
   const inputRef = useRef<HTMLInputElement>(null);
-  const conversationRef = useRef<HTMLDivElement>(null);
   const conversationEndRef = useRef<HTMLDivElement>(null);
   const messageId = useRef(0);
+
+  const [lang, setLang] = useState<Lang>(() => {
+    try {
+      return localStorage.getItem("folio-lang") === "tr" ? "tr" : "en";
+    } catch {
+      return "en";
+    }
+  });
+  const [theme, setTheme] = useState<Theme>(() => {
+    try {
+      return localStorage.getItem("folio-theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+
+  const t = dict[lang];
+
   const [fileName, setFileName] = useState("");
   const [fileSize, setFileSize] = useState(0);
   const [pages, setPages] = useState<PdfPage[]>([]);
@@ -167,14 +195,15 @@ function App() {
   const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
   const [sourceMode, setSourceMode] = useState<"pdf" | "text">("text");
   const [summaryExpanded, setSummaryExpanded] = useState(true);
+  const [scope, setScope] = useState<QueryScope>("document");
   const [ollama, setOllama] = useState<OllamaStatus>({ available: false, models: [], baseUrl: "http://127.0.0.1:11434" });
   const [useOllama, setUseOllama] = useState(false);
   const [selectedModel, setSelectedModel] = useState("");
 
   const hasDocument = pages.length > 0;
-  const summary = useMemo(() => (hasDocument ? makeSummary(pages) : ""), [hasDocument, pages]);
+  const summary = useMemo(() => (hasDocument ? makeSummary(pages, t.noSummaryText) : ""), [hasDocument, pages, t.noSummaryText]);
   const tags = useMemo(() => topKeywords(pages), [pages]);
-  const suggestionItems = useMemo(() => suggestedQuestions(pages), [pages]);
+  const suggestionItems = useMemo(() => suggestedQuestions(pages, lang), [pages, lang]);
   const wordCount = useMemo(() => pages.reduce((sum, page) => sum + tokenize(page.text).length, 0), [pages]);
   const readingMinutes = Math.max(1, Math.ceil(wordCount / 220));
   const searchMatches = useMemo(() => {
@@ -184,11 +213,24 @@ function App() {
   }, [documentSearch, pages]);
   const filteredDocuments = useMemo(() => {
     const clean = librarySearch.trim().toLocaleLowerCase("tr");
-    return recentDocuments.filter((document) =>
-      document.id !== activeDocumentId && (!clean || document.name.toLocaleLowerCase("tr").includes(clean)),
+    return recentDocuments.filter((doc) =>
+      doc.id !== activeDocumentId && (!clean || doc.name.toLocaleLowerCase("tr").includes(clean)),
     );
   }, [activeDocumentId, librarySearch, recentDocuments]);
-  const otherDocumentCount = recentDocuments.filter((document) => document.id !== activeDocumentId).length;
+  const otherDocumentCount = recentDocuments.filter((doc) => doc.id !== activeDocumentId).length;
+  const totalLibraryCount = recentDocuments.length;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#141311" : "#f8f6f1");
+    try { localStorage.setItem("folio-theme", theme); } catch { /* ignore */ }
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    try { localStorage.setItem("folio-lang", lang); } catch { /* ignore */ }
+  }, [lang]);
 
   useEffect(() => {
     void refreshLibrary();
@@ -201,8 +243,14 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (totalLibraryCount < 2 && scope === "library") {
+      setScope("document");
+    }
+  }, [totalLibraryCount, scope]);
+
+  useEffect(() => {
     function onKeyboard(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase("tr") === "o") {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o") {
         event.preventDefault();
         inputRef.current?.click();
       }
@@ -219,65 +267,81 @@ function App() {
     return () => window.cancelAnimationFrame(frame);
   }, [messages, isAnswering]);
 
+  function formatRecentDate(timestamp: number) {
+    const date = new Date(timestamp);
+    const today = new Date();
+    const locale = lang === "tr" ? "tr-TR" : "en-US";
+    if (date.toDateString() === today.toDateString()) {
+      return t.todayAt(date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }));
+    }
+    return date.toLocaleDateString(locale, { day: "numeric", month: "short" });
+  }
+
   async function refreshLibrary() {
     try {
       setRecentDocuments(await listStoredDocuments());
     } catch {
-      setError("Yerel belge geçmişi yüklenemedi. Yeni PDF açmaya devam edebilirsin.");
+      setError(t.errLoadLibrary);
     } finally {
       setLibraryReady(true);
     }
   }
 
-  function showLoadedDocument(document: {
+  function showLoadedDocument(doc: {
     id: string;
     name: string;
     size: number;
     pages: PdfPage[];
     messages: ChatMessage[];
     data?: ArrayBuffer;
-  }) {
-    const firstReadable = document.pages.find((page) => page.text.length > 15) ?? document.pages[0];
-    setActiveDocumentId(document.id);
-    setFileName(document.name);
-    setFileSize(document.size);
-    setPages(document.pages);
-    setPdfData(document.data ?? null);
-    setMessages(document.messages);
-    messageId.current = document.messages.reduce((largest, message) => Math.max(largest, message.id), 0);
-    setSourcePage(firstReadable?.number ?? 1);
-    setSourceExcerpt(firstReadable?.text ?? "");
-    setSourceTerms([]);
-    setSourceMode(document.data ? "pdf" : "text");
+  }, initialPage?: number, initialTerms?: string[], openReader = false) {
+    const targetPage = initialPage
+      ? doc.pages.find((p) => p.number === initialPage) ?? doc.pages[0]
+      : doc.pages.find((p) => p.text.length > 15) ?? doc.pages[0];
+    setActiveDocumentId(doc.id);
+    setFileName(doc.name);
+    setFileSize(doc.size);
+    setPages(doc.pages);
+    setPdfData(doc.data ?? null);
+    setMessages(doc.messages);
+    messageId.current = doc.messages.reduce((largest, m) => Math.max(largest, m.id), 0);
+    setSourcePage(targetPage?.number ?? 1);
+    setSourceExcerpt(targetPage?.text ?? "");
+    setSourceTerms(initialTerms ?? []);
+    setSourceMode(initialTerms?.length ? "text" : doc.data ? "pdf" : "text");
     setSummaryExpanded(true);
     setDocumentSearch("");
-    setSourceOpen(false);
+    setSourceOpen(openReader);
     setError("");
     setStatus("ready");
     setProcessingLabel("");
   }
 
-  async function openStoredDocument(id: string) {
-    if (id === activeDocumentId || status === "processing") return;
+  async function openStoredDocument(id: string, targetPage?: number, terms?: string[], openReader = false) {
+    if (status === "processing") return;
+    if (id === activeDocumentId) {
+      if (targetPage) showSource(targetPage, terms ?? [], terms?.length ? "text" : pdfData ? "pdf" : "text");
+      return;
+    }
     setError("");
     try {
-      const document = await getStoredDocument(id);
-      if (!document) throw new Error("Belge yerel kütüphanede bulunamadı.");
-      showLoadedDocument(document);
+      const doc = await getStoredDocument(id);
+      if (!doc) throw new Error(t.errOpenLibrary);
+      showLoadedDocument(doc, targetPage, terms, openReader);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Belge kütüphaneden açılamadı.");
+      setError(caught instanceof Error ? caught.message : t.errOpenLibrary);
     }
   }
 
   async function removeStoredDocument(id: string) {
-    const document = recentDocuments.find((item) => item.id === id);
-    if (!document || !window.confirm(`“${document.name}” yerel kütüphaneden kaldırılsın mı? Bu işlem geri alınamaz.`)) return;
+    const doc = recentDocuments.find((item) => item.id === id);
+    if (!doc || !window.confirm(t.confirmRemove(doc.name))) return;
     try {
       await deleteStoredDocument(id);
       if (id === activeDocumentId) closeDocument();
       await refreshLibrary();
     } catch {
-      setError("Belge yerel kütüphaneden silinemedi.");
+      setError(t.errDeleteLibrary);
     }
   }
 
@@ -296,25 +360,27 @@ function App() {
     setSourceOpen(false);
     setStatus("idle");
     setError("");
+    setScope("document");
     setSummaryExpanded(true);
   }
 
-  async function openPdf(file?: File) {
+  async function openFile(file?: File) {
     if (!file) return;
-    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
-      setError("Bu dosya PDF biçiminde değil. Lütfen bir PDF seç.");
+    const fileType = detectFileType(file);
+    if (!fileType) {
+      setError(t.errUnsupported);
       setStatus("error");
       return;
     }
     if (file.size > 50 * 1024 * 1024) {
-      setError("PDF 50 MB sınırını aşıyor. Daha küçük bir dosya seç.");
+      setError(t.errTooLarge);
       setStatus("error");
       return;
     }
     setFileName(file.name);
     setFileSize(file.size);
     setStatus("processing");
-    setProcessingLabel("PDF hazırlanıyor…");
+    setProcessingLabel(t.processingPreparing);
     setError("");
     setMessages([]);
     setActiveDocumentId(null);
@@ -324,48 +390,60 @@ function App() {
     setSourceTerms([]);
     setDocumentSearch("");
     setSourceOpen(false);
+
     try {
-      const data = await file.arrayBuffer();
-      const extracted = await extractPdf(data, (current, total) =>
-        setProcessingLabel(`${current} / ${total}. sayfa okunuyor`),
-      );
-      const firstReadable = extracted.find((page) => page.text.length > 15);
+      let extracted: PdfPage[] = [];
+      let rawBuffer: ArrayBuffer | undefined;
+
+      if (fileType === "pdf") {
+        rawBuffer = await file.arrayBuffer();
+        extracted = await extractPdf(rawBuffer, (current, total) =>
+          setProcessingLabel(t.processingReading(current, total)),
+        );
+      } else {
+        const text = await file.text();
+        extracted = parsePlainTextDocument(text);
+      }
+
+      const firstReadable = extracted.find((page) => page.text.length > 10);
       if (!firstReadable) {
-        throw new Error("Bu PDF’de seçilebilir metin bulunamadı. Belge taranmışsa önce OCR uygulanmış bir kopya kullanabilirsin.");
+        throw new Error(t.errNoText);
       }
       setPages(extracted);
-      setPdfData(data);
+      setPdfData(rawBuffer ?? null);
       setSourcePage(firstReadable.number);
       setSourceExcerpt(firstReadable.text);
       setSourceTerms([]);
-      setSourceMode("pdf");
+      setSourceMode(rawBuffer ? "pdf" : "text");
       setSummaryExpanded(true);
       setStatus("ready");
       setProcessingLabel("");
+
       const documentId = `${file.name}:${file.size}:${file.lastModified}`;
-      const previousDocument = await getStoredDocument(documentId).catch(() => undefined);
-      const document = {
+      const previousDoc = await getStoredDocument(documentId).catch(() => undefined);
+      const doc = {
         id: documentId,
         name: file.name,
         size: file.size,
         savedAt: Date.now(),
         pages: extracted,
-        messages: previousDocument?.messages ?? [],
-        data,
+        messages: previousDoc?.messages ?? [],
+        data: rawBuffer,
+        fileType,
       };
       try {
-        await saveStoredDocument(document);
-        setActiveDocumentId(document.id);
-        setMessages(document.messages);
-        messageId.current = document.messages.reduce((largest, message) => Math.max(largest, message.id), 0);
+        await saveStoredDocument(doc);
+        setActiveDocumentId(doc.id);
+        setMessages(doc.messages);
+        messageId.current = doc.messages.reduce((largest, m) => Math.max(largest, m.id), 0);
         await refreshLibrary();
       } catch {
-        setError("Belge açıldı ancak yerel kütüphaneye kaydedilemedi.");
+        setError(t.errSaveLibrary);
       }
     } catch (caught) {
       setPages([]);
       setPdfData(null);
-      setError(caught instanceof Error ? caught.message : "PDF işlenirken beklenmeyen bir hata oluştu.");
+      setError(caught instanceof Error ? caught.message : t.errGeneric);
       setStatus("error");
       setProcessingLabel("");
     } finally {
@@ -377,15 +455,15 @@ function App() {
     if (status === "processing") return;
     try {
       const response = await fetch("/samples/it-network-runbook.pdf");
-      if (!response.ok) throw new Error("Örnek IT Runbook PDF dosyası yüklenemedi.");
+      if (!response.ok) throw new Error(t.errSampleLoad);
       const blob = await response.blob();
       const sampleFile = new File([blob], "it-network-runbook.pdf", {
         type: "application/pdf",
         lastModified: 1735200000000,
       });
-      await openPdf(sampleFile);
+      await openFile(sampleFile);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Örnek belge açılamadı.");
+      setError(caught instanceof Error ? caught.message : t.errSampleLoad);
       setStatus("error");
     }
   }
@@ -395,8 +473,34 @@ function App() {
     if (!clean || status !== "ready" || isAnswering) return;
     setQuestion("");
     setIsAnswering(true);
+
     let result = answerQuestion(clean, pages);
-    if (useOllama && ollama.available && selectedModel) {
+    if (scope === "library" && totalLibraryCount >= 2) {
+      const allDocs = await listFullStoredDocuments().catch(() => []);
+      if (allDocs.length >= 2) {
+        const libInputs = allDocs.map((d) => ({ id: d.id, name: d.name, pages: d.pages }));
+        result = answerAcrossLibrary(clean, libInputs);
+        if (useOllama && ollama.available && selectedModel) {
+          const passages = retrieveAcrossLibrary(clean, libInputs, 6);
+          const llmReply = await askOllamaGrounded({
+            question: clean,
+            passages,
+            documentName: t.allLibraryDocName,
+            model: selectedModel,
+            baseUrl: ollama.baseUrl,
+          });
+          if (llmReply && passages[0]) {
+            result = {
+              ...result,
+              answer: llmReply,
+              kind: "ollama",
+              model: selectedModel,
+              scope: "library",
+            };
+          }
+        }
+      }
+    } else if (useOllama && ollama.available && selectedModel) {
       const passages = retrieveTopPassages(clean, pages, 5);
       const llmReply = await askOllamaGrounded({
         question: clean,
@@ -408,31 +512,36 @@ function App() {
       if (llmReply && passages[0]) {
         const primaryPage = passages[0].page;
         result = {
+          ...result,
           answer: llmReply,
           page: primaryPage,
           excerpt: pages.find((p) => p.number === primaryPage)?.text.slice(0, 1800) ?? passages[0].text,
           terms: queryTerms(clean),
           kind: "ollama",
           model: selectedModel,
+          scope: "document",
         };
       }
     } else {
-      await new Promise((resolve) => window.setTimeout(resolve, 220));
+      await new Promise((resolve) => window.setTimeout(resolve, 180));
     }
+
     messageId.current += 1;
-    const nextMessage = { id: messageId.current, question: clean, ...result };
+    const nextMessage: ChatMessage = { id: messageId.current, question: clean, ...result };
     setMessages((current) => {
       const nextMessages = [...current, nextMessage];
       if (activeDocumentId) {
         void saveDocumentMessages(activeDocumentId, nextMessages).then(refreshLibrary).catch(() => {
-          setError("Sohbet geçmişi yerel kütüphaneye kaydedilemedi.");
+          setError(t.errSaveChat);
         });
       }
       return nextMessages;
     });
-    setSourcePage(result.page);
-    setSourceExcerpt(result.excerpt);
-    setSourceTerms(result.terms);
+    if (result.scope !== "library") {
+      setSourcePage(result.page);
+      setSourceExcerpt(result.excerpt);
+      setSourceTerms(result.terms);
+    }
     setIsAnswering(false);
   }
 
@@ -446,12 +555,16 @@ function App() {
     setSourceOpen(true);
   }
 
-  function changePage(next: number) {
-    showSource(next, documentSearch ? tokenize(documentSearch) : [], sourceMode);
+  function openCitation(cite: Citation, terms: string[]) {
+    if (cite.docId && cite.docId !== activeDocumentId) {
+      void openStoredDocument(cite.docId, cite.page, terms, true);
+      return;
+    }
+    showSource(cite.page, terms, "text");
   }
 
-  async function copyAnswer(message: ChatMessage) {
-    await copyText(message.answer, message.id);
+  function changePage(next: number) {
+    showSource(next, documentSearch ? tokenize(documentSearch) : [], sourceMode);
   }
 
   async function copyText(text: string, id: number) {
@@ -460,124 +573,591 @@ function App() {
       setCopiedId(id);
       window.setTimeout(() => setCopiedId(null), 1500);
     } catch {
-      setError("Yanıt panoya kopyalanamadı.");
+      setError(t.errCopy);
     }
   }
 
+  function exportMarkdown() {
+    if (!hasDocument) return;
+    const md = formatConversationMarkdown(fileName, summary, messages);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${stripExtension(fileName)}-folio-notes.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   function clearConversation() {
-    if (messages.length > 0 && !window.confirm("Bu belgeyle yaptığın sohbet temizlensin mi? Belge kütüphanede kalacak.")) return;
+    if (messages.length > 0 && !window.confirm(t.confirmClearChat)) return;
     setMessages([]);
     if (activeDocumentId) {
       void saveDocumentMessages(activeDocumentId, []).then(refreshLibrary).catch(() => {
-        setError("Sohbet geçmişi temizlendi ancak yerel kütüphane güncellenemedi.");
+        setError(t.errSaveChat);
       });
     }
   }
 
+  function answerLabel(message: ChatMessage) {
+    if (message.kind === "ollama") return t.answerOllama(message.model ?? "Ollama");
+    if (message.kind === "not-found") return t.answerNotFound;
+    if (message.scope === "library") return t.answerLibrary;
+    if (message.kind === "direct") return t.answerDirect;
+    return t.answerExtractive;
+  }
+
   return (
-    <div className={`app-shell ${sourceOpen ? "source-visible" : "source-hidden"}`}
+    <div
+      className={`app-shell ${sourceOpen ? "source-visible" : "source-hidden"}`}
       onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
       onDragLeave={(event) => { if (event.currentTarget === event.target) setDragging(false); }}
-      onDrop={(event) => { event.preventDefault(); setDragging(false); void openPdf(event.dataTransfer.files[0]); }}>
-      {dragging && <div className="drop-overlay"><span className="drop-icon"><Upload size={28} /></span><strong>PDF’yi buraya bırak</strong><span>Dosya yalnızca bu cihazda işlenecek</span></div>}
+      onDrop={(event) => { event.preventDefault(); setDragging(false); void openFile(event.dataTransfer.files[0]); }}
+    >
+      {dragging && (
+        <div className="drop-overlay">
+          <span className="drop-icon"><Upload size={26} /></span>
+          <strong>{t.dropTitle}</strong>
+          <span>{t.dropHint}</span>
+        </div>
+      )}
 
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark"><BookOpenText size={18} /></span><div><strong>belge.ai</strong><small>Yerel belge asistanı</small></div></div>
-        <button className="primary-button" onClick={() => inputRef.current?.click()}><FilePlus2 size={17} /> Yeni PDF aç <kbd>Ctrl/⌘ O</kbd></button>
-
-        <div className={`search-wrap ${documentSearch ? "active" : ""}`}>
-          <label className="search"><Search size={15} /><input value={documentSearch} onChange={(event) => setDocumentSearch(event.target.value)} placeholder={hasDocument ? "Belgede ara" : "Önce bir PDF aç"} disabled={!hasDocument} />{documentSearch && <button onClick={() => setDocumentSearch("")} aria-label="Aramayı temizle"><X size={13} /></button>}</label>
-          {documentSearch && <div className="search-results"><small>{searchMatches.length ? `${searchMatches.length} sayfa bulundu` : "Eşleşme bulunamadı"}</small>{searchMatches.map((page) => <button key={page.number} onClick={() => showSource(page.number, tokenize(documentSearch), "text")}><span>Sayfa {page.number}</span><p>{matchExcerpt(page.text, documentSearch)}</p></button>)}</div>}
-        </div>
-
-        <div className="section-label">AÇIK BELGE</div>
-        {hasDocument || status === "processing" ? <button className="document-item active" onClick={() => { setSourceMode(pdfData ? "pdf" : "text"); setSourceOpen(true); }} title="Açık belgenin sayfalarını görüntüle"><FileText size={16} /><span><strong>{fileName.replace(/\.pdf$/i, "")}</strong><small>{status === "processing" ? processingLabel : `${pages.length} sayfa · ${(fileSize / 1024 / 1024).toFixed(1)} MB`}</small></span><em><PanelRightOpen size={12} /> Görüntüle</em></button> : <div className="no-document"><FileSearch size={18} /><span>Henüz belge açılmadı</span></div>}
-        <div className="section-label library-label"><span>DİĞER BELGELER</span>{otherDocumentCount > 0 && <small>{otherDocumentCount}</small>}</div>
-        {otherDocumentCount > 3 && <label className="library-search"><Search size={13} /><input value={librarySearch} onChange={(event) => setLibrarySearch(event.target.value)} placeholder="Kütüphanede ara" />{librarySearch && <button onClick={() => setLibrarySearch("")} aria-label="Kütüphane aramasını temizle"><X size={12} /></button>}</label>}
-        <div className="recent-list">
-          {!libraryReady && <div className="no-document"><LoaderCircle size={16} className="spinner" /><span>Kütüphane yükleniyor</span></div>}
-          {libraryReady && otherDocumentCount === 0 && <div className="no-document compact"><FileText size={16} /><span>Diğer belgelerin burada görünür</span></div>}
-          {libraryReady && otherDocumentCount > 0 && filteredDocuments.length === 0 && <div className="no-document compact"><Search size={16} /><span>Bu adla bir belge bulunamadı</span></div>}
-          {filteredDocuments.map((document) => <div className="recent-row" key={document.id}>
-            <button className="recent-document" onClick={() => void openStoredDocument(document.id)} disabled={status === "processing"}>
-              <FileText size={15} />
-              <span><strong>{document.name.replace(/\.pdf$/i, "")}</strong><small>{document.pageCount} sayfa · {recentDate(document.savedAt)}</small></span>
-            </button>
-            <button className="delete-document" onClick={() => void removeStoredDocument(document.id)} title="Kütüphaneden kaldır" aria-label={`${document.name} belgesini kütüphaneden kaldır`}><Trash2 size={13} /></button>
-          </div>)}
-        </div>
-        <div className="privacy-card" style={{ marginBottom: 8 }}>
-          <Sparkles size={17} />
-          <div style={{ width: "100%" }}>
-            <strong>{ollama.available ? "Yerel LLM (Ollama)" : "Çevrimdışı BM25 Motor"}</strong>
-            {ollama.available ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
-                <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, cursor: "pointer" }}>
-                  <input type="checkbox" checked={useOllama} onChange={(e) => setUseOllama(e.target.checked)} />
-                  RAG
-                </label>
-                <select
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  disabled={!useOllama}
-                  style={{ fontSize: 11, maxWidth: 128 }}
-                >
-                  {ollama.models.map((m) => <option key={m} value={m}>{m}</option>)}
-                </select>
-              </div>
-            ) : (
-              <p>Ollama çalışıyorsa otomatik algılanır.</p>
-            )}
+        <div className="brand">
+          <span className="brand-mark"><BookMarked size={18} /></span>
+          <div>
+            <strong>{t.appName}</strong>
+            <small>{t.brandTagline}</small>
           </div>
         </div>
-        <div className="privacy-card"><LockKeyhole size={17} /><div><strong>Tamamen yerel</strong><p>Belgeler ve sorular cihazından dışarı çıkmaz.</p></div></div>
+
+        <button className="primary-button" onClick={() => inputRef.current?.click()} type="button">
+          <FilePlus2 size={16} /> {t.openFile} <kbd>⌘O</kbd>
+        </button>
+
+        <div className={`search-wrap ${documentSearch ? "active" : ""}`}>
+          <label className="search">
+            <Search size={14} />
+            <input
+              value={documentSearch}
+              onChange={(event) => setDocumentSearch(event.target.value)}
+              placeholder={hasDocument ? t.searchInDoc : t.openDocFirst}
+              disabled={!hasDocument}
+            />
+            {documentSearch && (
+              <button onClick={() => setDocumentSearch("")} aria-label={t.clearSearch} type="button">
+                <X size={13} />
+              </button>
+            )}
+          </label>
+          {documentSearch && (
+            <div className="search-results">
+              <small>{searchMatches.length ? t.matchesFound(searchMatches.length) : t.noMatches}</small>
+              {searchMatches.map((page) => (
+                <button
+                  key={page.number}
+                  type="button"
+                  onClick={() => showSource(page.number, tokenize(documentSearch), "text")}
+                >
+                  <span>{t.pageLabel(page.number)}</span>
+                  <p>{matchExcerpt(page.text, documentSearch)}</p>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="section-label">{t.openDocument}</div>
+        {hasDocument || status === "processing" ? (
+          <button
+            className="document-item"
+            type="button"
+            onClick={() => { setSourceMode(pdfData ? "pdf" : "text"); setSourceOpen(true); }}
+          >
+            <FileText size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>
+              <strong>{stripExtension(fileName)}</strong>
+              <small>
+                {status === "processing"
+                  ? processingLabel
+                  : `${t.pagesLabel(pages.length)} · ${(fileSize / 1024 / (fileSize > 1024 * 1024 ? 1024 : 1)).toFixed(fileSize > 1024 * 1024 ? 1 : 0)} ${fileSize > 1024 * 1024 ? "MB" : "KB"}`}
+              </small>
+            </span>
+            <em><PanelRightOpen size={12} /> {t.viewDoc}</em>
+          </button>
+        ) : (
+          <div className="no-document">
+            <FileSearch size={15} />
+            <span>{t.noDocumentYet}</span>
+          </div>
+        )}
+
+        <div className="section-label library-label">
+          <span>{t.library}</span>
+          {otherDocumentCount > 0 && <small>{otherDocumentCount}</small>}
+        </div>
+        {otherDocumentCount > 3 && (
+          <label className="library-search">
+            <Search size={13} />
+            <input
+              value={librarySearch}
+              onChange={(event) => setLibrarySearch(event.target.value)}
+              placeholder={t.searchLibrary}
+            />
+            {librarySearch && (
+              <button onClick={() => setLibrarySearch("")} aria-label={t.clearLibrarySearch} type="button">
+                <X size={12} />
+              </button>
+            )}
+          </label>
+        )}
+
+        <div className="recent-list">
+          {!libraryReady && (
+            <div className="no-document"><LoaderCircle size={14} className="spinner" /><span>{t.libraryLoading}</span></div>
+          )}
+          {libraryReady && otherDocumentCount === 0 && (
+            <div className="no-document compact"><span>{t.libraryEmpty}</span></div>
+          )}
+          {libraryReady && otherDocumentCount > 0 && filteredDocuments.length === 0 && (
+            <div className="no-document compact"><span>{t.libraryNoMatch}</span></div>
+          )}
+          {filteredDocuments.map((doc) => (
+            <div className="recent-row" key={doc.id}>
+              <button
+                className="recent-document"
+                type="button"
+                onClick={() => void openStoredDocument(doc.id)}
+                disabled={status === "processing"}
+              >
+                <FileText size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  <strong>{stripExtension(doc.name)}</strong>
+                  <small>{t.pagesLabel(doc.pageCount)} · {formatRecentDate(doc.savedAt)}</small>
+                </span>
+              </button>
+              <button
+                className="delete-document"
+                type="button"
+                onClick={() => void removeStoredDocument(doc.id)}
+                title={t.removeFromLibrary}
+                aria-label={t.removeFromLibrary}
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="sidebar-footer">
+          <div className="engine-card">
+            <Sparkles size={15} />
+            <div style={{ width: "100%", minWidth: 0 }}>
+              <strong>{ollama.available ? t.localLlmTitle : t.offlineEngineTitle}</strong>
+              {ollama.available ? (
+                <div className="ollama-controls">
+                  <label className="ollama-toggle">
+                    <input type="checkbox" checked={useOllama} onChange={(e) => setUseOllama(e.target.checked)} />
+                    {t.ragToggle}
+                  </label>
+                  <select
+                    className="ollama-select"
+                    value={selectedModel}
+                    onChange={(e) => setSelectedModel(e.target.value)}
+                    disabled={!useOllama}
+                  >
+                    {ollama.models.map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                </div>
+              ) : (
+                <p>{t.offlineEngineHint}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="privacy-card">
+            <LockKeyhole size={15} />
+            <div>
+              <strong>{t.privacyTitle}</strong>
+              <p>{t.privacyDesc}</p>
+            </div>
+          </div>
+        </div>
       </aside>
 
       <main className="workspace">
         <header className="document-header">
-          <div className="header-copy"><h1>{hasDocument || status === "processing" ? fileName : "Yeni çalışma"}</h1><p>{hasDocument ? `${pages.length} sayfa · ${wordCount.toLocaleString("tr-TR")} kelime · ~${readingMinutes} dk okuma` : "PDF’lerini güvenle incele ve içeriğe dayalı yanıtlar al"}</p></div>
+          <div className="header-copy">
+            <h1>{hasDocument || status === "processing" ? fileName : t.newWorkspace}</h1>
+            <p>
+              {hasDocument
+                ? `${t.pagesLabel(pages.length)} · ${t.wordsLabel(wordCount)} · ${t.minRead(readingMinutes)}`
+                : t.headerSubtitleEmpty}
+            </p>
+          </div>
           <div className="header-actions">
-            {messages.length > 0 && <button className="header-button chat-action" onClick={clearConversation} title="Yalnızca bu belgenin sohbet geçmişini temizler"><RotateCcw size={14} /><span>Sohbeti temizle</span></button>}
+            {hasDocument && (
+              <button className="header-button icon-only" type="button" onClick={exportMarkdown} title={t.exportMd} aria-label={t.exportMd}>
+                <Download size={14} />
+              </button>
+            )}
+            {messages.length > 0 && (
+              <button className="header-button icon-only" type="button" onClick={clearConversation} title={t.clearChat} aria-label={t.clearChat}>
+                <RotateCcw size={14} />
+              </button>
+            )}
+            {hasDocument && (
+              <button
+                className={`header-button icon-only ${sourceOpen ? "active" : ""}`}
+                type="button"
+                onClick={() => setSourceOpen((open) => !open)}
+                title={sourceOpen ? t.hideSource : t.showSource}
+                aria-label={sourceOpen ? t.hideSource : t.showSource}
+              >
+                {sourceOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+              </button>
+            )}
+            {hasDocument && (
+              <button className="header-button icon-only close-document" type="button" onClick={closeDocument} title={t.closeDoc} aria-label={t.closeDoc}>
+                <X size={14} />
+              </button>
+            )}
             {hasDocument && <span className="action-divider" />}
-            {hasDocument && <button className={`header-button ${sourceOpen ? "active" : ""}`} onClick={() => setSourceOpen((open) => !open)} title="Belgenin PDF ve metin görünümünü açar">{sourceOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}<span>{sourceOpen ? "Belgeyi gizle" : "Belgeyi görüntüle"}</span></button>}
-            {hasDocument && <button className="header-button close-document" onClick={closeDocument} title="Belgeyi kapatır; kütüphaneden silmez"><X size={14} /><span>Belgeyi kapat</span></button>}
-            <span className={`status ${status}`}>{status === "processing" && <LoaderCircle size={12} className="spinner" />}{status !== "processing" && <i />}{status === "processing" ? processingLabel : status === "error" ? "Belge açılamadı" : status === "ready" ? "Analiz hazır" : "Belge bekleniyor"}</span>
+            <div className="lang-toggle" role="group" aria-label="Language">
+              <button className={lang === "en" ? "active" : ""} type="button" onClick={() => setLang("en")}>EN</button>
+              <button className={lang === "tr" ? "active" : ""} type="button" onClick={() => setLang("tr")}>TR</button>
+            </div>
+            <button
+              className="header-button icon-only"
+              type="button"
+              onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+              aria-label={theme === "light" ? t.themeDark : t.themeLight}
+              title={theme === "light" ? t.themeDark : t.themeLight}
+            >
+              {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
+            </button>
+            <span className={`status ${status}`}>
+              {status === "processing" ? <LoaderCircle size={12} className="spinner" /> : <i />}
+              {status === "processing"
+                ? processingLabel
+                : status === "error"
+                  ? t.statusError
+                  : status === "ready"
+                    ? t.statusReady
+                    : t.statusIdle}
+            </span>
           </div>
         </header>
 
         <div className="conversation-shell">
-          <div className="conversation" ref={conversationRef}>
-            {error && <div className="error-banner" role="alert"><div><strong>Bir sorun oluştu</strong><span>{error}</span></div><button onClick={() => { setError(""); setStatus(hasDocument ? "ready" : "idle"); }} aria-label="Hatayı kapat"><X size={15} /></button></div>}
-
-            {!hasDocument && status !== "processing" && <section className="empty-state"><div className="empty-visual"><BookOpenText size={30} /></div><span className="eyebrow">YEREL PDF ASİSTANI</span><h2>Belgeni aç, aradığın bilgiyi saniyeler içinde bul.</h2><p>Özet çıkar, sorular sor ve her yanıtın dayandığı sayfayı anında görüntüle.</p><div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center" }}><button onClick={() => inputRef.current?.click()}><FolderOpen size={17} /> PDF seç</button><button type="button" className="header-button" onClick={() => void loadSampleRunbook()} style={{ height: 42, padding: "0 16px" }}><FileText size={16} /> Örnek IT Runbook aç</button></div><small>PDF · En fazla 50 MB · İnternet bağlantısı gerekmez</small></section>}
-            {status === "processing" && <section className="processing-card"><div className="processing-orbit"><LoaderCircle size={25} className="spinner" /></div><div><h2>Belge hazırlanıyor</h2><p>{processingLabel}</p></div></section>}
-
-            {hasDocument && <>
-              <section className={`summary-card ${summaryExpanded ? "" : "collapsed"}`}><div className="summary-heading"><span className="response-icon violet"><Sparkles size={17} /></span><div><small>OTOMATİK ÖZET</small><h2>Belgenin kısa özeti</h2></div><div className="summary-actions"><button onClick={() => setSummaryExpanded((expanded) => !expanded)} title={summaryExpanded ? "Özeti daralt" : "Özeti göster"}>{summaryExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button><button onClick={() => void copyText(summary, 0)} title="Özeti kopyala">{copiedId === 0 ? <Check size={14} /> : <Clipboard size={14} />}</button></div></div>{summaryExpanded && <><p>{summary}</p><div className="tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}</div></>}</section>
-              {messages.length === 0 && <section className="suggestions"><small>HIZLI BAŞLANGIÇ</small><h3>Bu belgeye ne sormak istersin?</h3><div>{suggestionItems.map((item) => <button key={item} onClick={() => void ask(item)}>{item}<ArrowUp size={13} /></button>)}</div></section>}
-              <div className="message-list">
-                {messages.map((message, index) => <article className="message-pair" key={message.id}><div className="user-message"><span>{message.question}</span></div><div className="assistant-message"><span className="response-icon"><MessageSquareText size={17} /></span><div className="answer-copy"><div className="answer-heading"><h2>{message.kind === "ollama" ? `Yerel LLM (${message.model ?? "Ollama"})` : message.kind === "direct" ? "Akıllı belge yanıtı" : message.kind === "not-found" ? "Belgede bulunamadı" : "Belgeden bulunan yanıt"}</h2><button onClick={() => void copyAnswer(message)} title="Yanıtı kopyala">{copiedId === message.id ? <Check size={14} /> : <Clipboard size={14} />}</button></div><p>{message.answer}</p>{message.kind !== "not-found" && <button className="source-chip" onClick={() => showSource(message.page, message.terms, "text")}><Highlighter size={14} /> Sayfa {message.page} · Kaynağı görüntüle</button>}{index === messages.length - 1 && !isAnswering && <div className="follow-up"><span>Devam etmek için</span><div>{suggestionItems.filter((item) => item !== message.question).slice(0, 2).map((item) => <button key={item} onClick={() => void ask(item)}>{item}</button>)}</div></div>}</div></div></article>)}
-                {isAnswering && <div className="assistant-message thinking"><span className="response-icon"><LoaderCircle size={17} className="spinner" /></span><div><h2>Belgede aranıyor</h2><span><i /><i /><i /></span></div></div>}
+          <div className="conversation">
+            {error && (
+              <div className="error-banner" role="alert">
+                <div><strong>{t.errorTitle}</strong><span>{error}</span></div>
+                <button
+                  type="button"
+                  onClick={() => { setError(""); setStatus(hasDocument ? "ready" : "idle"); }}
+                  aria-label={t.dismissError}
+                >
+                  <X size={15} />
+                </button>
               </div>
-              <div className="conversation-end" ref={conversationEndRef} />
-            </>}
+            )}
+
+            {!hasDocument && status !== "processing" && (
+              <section className="empty-state">
+                <div className="empty-visual"><BookMarked size={26} /></div>
+                <span className="eyebrow">{t.emptyEyebrow}</span>
+                <h2>{t.emptyTitle}</h2>
+                <p>{t.emptyDesc}</p>
+                <div className="empty-actions">
+                  <button className="empty-btn-primary" type="button" onClick={() => inputRef.current?.click()}>
+                    <FolderOpen size={16} /> {t.chooseFile}
+                  </button>
+                  <button className="empty-btn-secondary" type="button" onClick={() => void loadSampleRunbook()}>
+                    <FileText size={16} /> {t.openSampleRunbook}
+                  </button>
+                </div>
+                <small>{t.emptyFootnote}</small>
+              </section>
+            )}
+
+            {status === "processing" && (
+              <section className="processing-card">
+                <div className="processing-orbit"><LoaderCircle size={22} className="spinner" /></div>
+                <div><h2>{t.processingTitle}</h2><p>{processingLabel}</p></div>
+              </section>
+            )}
+
+            {hasDocument && (
+              <>
+                <section className={`summary-card ${summaryExpanded ? "" : "collapsed"}`}>
+                  <div className="summary-heading">
+                    <span className="response-icon"><Sparkles size={15} /></span>
+                    <div>
+                      <small>{t.summaryEyebrow}</small>
+                      <h2>{t.summaryTitle}</h2>
+                    </div>
+                    <div className="summary-actions">
+                      <button
+                        type="button"
+                        onClick={() => setSummaryExpanded((expanded) => !expanded)}
+                        title={summaryExpanded ? t.collapseSummary : t.expandSummary}
+                      >
+                        {summaryExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                      </button>
+                      <button type="button" onClick={() => void copyText(summary, 0)} title={t.copySummary}>
+                        {copiedId === 0 ? <Check size={14} /> : <Clipboard size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                  {summaryExpanded && (
+                    <>
+                      <p>{summary}</p>
+                      <div className="tags">
+                        {tags.map((tag) => <span key={tag}>{tag}</span>)}
+                      </div>
+                    </>
+                  )}
+                </section>
+
+                {messages.length === 0 && (
+                  <section className="suggestions">
+                    <small>{t.quickStart}</small>
+                    <h3>{t.askPromptHeading}</h3>
+                    <div>
+                      {suggestionItems.map((item) => (
+                        <button key={item} type="button" onClick={() => void ask(item)}>
+                          <span>{item}</span>
+                          <ArrowUp size={14} />
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                <div className="message-list">
+                  {messages.map((message, index) => {
+                    const cites = message.citations?.length
+                      ? message.citations
+                      : message.kind !== "not-found"
+                        ? [{ page: message.page, snippet: "" }]
+                        : [];
+                    return (
+                      <article className="message-pair" key={message.id}>
+                        <div className="user-message"><span>{message.question}</span></div>
+                        <div className="assistant-message">
+                          <span className="response-icon"><MessageSquareText size={15} /></span>
+                          <div className="answer-copy">
+                            <div className="answer-heading">
+                              <h2>{answerLabel(message)}</h2>
+                              <button
+                                type="button"
+                                onClick={() => void copyText(message.answer, message.id)}
+                                title={t.copyAnswer}
+                              >
+                                {copiedId === message.id ? <Check size={14} /> : <Clipboard size={14} />}
+                              </button>
+                            </div>
+                            <p>{message.answer}</p>
+                            {cites.length > 0 && (
+                              <div className="citation-row">
+                                {cites.map((cite, ci) => (
+                                  <button
+                                    key={`${cite.docId ?? "doc"}-${cite.page}-${ci}`}
+                                    className="source-chip"
+                                    type="button"
+                                    title={cite.snippet || undefined}
+                                    onClick={() => openCitation(cite, message.terms)}
+                                  >
+                                    <Highlighter size={12} />
+                                    {cite.docName ? `${stripExtension(cite.docName)} · ` : ""}
+                                    {t.pageLabel(cite.page)}
+                                    {ci === 0 && !cite.docName ? ` · ${t.viewSource}` : ""}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            {index === messages.length - 1 && !isAnswering && (
+                              <div className="follow-up">
+                                <span>{t.continueWith}</span>
+                                <div>
+                                  {suggestionItems.filter((item) => item !== message.question).slice(0, 2).map((item) => (
+                                    <button key={item} type="button" onClick={() => void ask(item)}>{item}</button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                  {isAnswering && (
+                    <div className="assistant-message thinking">
+                      <span className="response-icon"><LoaderCircle size={15} className="spinner" /></span>
+                      <div className="answer-copy">
+                        <h2>{t.searchingDoc}</h2>
+                        <span className="dots"><i /><i /><i /></span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div ref={conversationEndRef} />
+              </>
+            )}
           </div>
-          {hasDocument && <div className="composer-dock"><div className="composer"><textarea value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void ask(); } }} placeholder="Belge hakkında bir soru sor…" rows={2} disabled={isAnswering} /><div><span>Yanıtlar açık belgeye dayanır · Enter ile gönder</span><button aria-label="Soruyu gönder" disabled={!question.trim() || status !== "ready" || isAnswering} onClick={() => void ask()}><ArrowUp size={17} /></button></div></div></div>}
+
+          {hasDocument && (
+            <div className="composer-dock">
+              <div className="composer">
+                <textarea
+                  value={question}
+                  onChange={(event) => setQuestion(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void ask();
+                    }
+                  }}
+                  placeholder={scope === "library" ? t.composerPlaceholderLibrary : t.composerPlaceholder}
+                  rows={2}
+                  disabled={isAnswering}
+                />
+                <div className="composer-bar">
+                  <div className="composer-left">
+                    {totalLibraryCount >= 2 && (
+                      <div className="scope-toggle" role="group" aria-label="Search scope">
+                        <button
+                          className={scope === "document" ? "active" : ""}
+                          type="button"
+                          onClick={() => setScope("document")}
+                        >
+                          {t.scopeDoc}
+                        </button>
+                        <button
+                          className={scope === "library" ? "active" : ""}
+                          type="button"
+                          onClick={() => setScope("library")}
+                        >
+                          {t.scopeLibrary(totalLibraryCount)}
+                        </button>
+                      </div>
+                    )}
+                    <span className="composer-hint">{t.composerHint}</span>
+                  </div>
+                  <button
+                    className="send-btn"
+                    type="button"
+                    aria-label={t.sendQuestion}
+                    disabled={!question.trim() || status !== "ready" || isAnswering}
+                    onClick={() => void ask()}
+                  >
+                    <ArrowUp size={16} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </main>
 
-      {sourceOpen && <button className="panel-backdrop" aria-label="Kaynak panelini kapat" onClick={() => setSourceOpen(false)} />}
+      {sourceOpen && <button className="panel-backdrop" aria-label={t.closeSourcePanel} onClick={() => setSourceOpen(false)} type="button" />}
       <aside className={`source-panel ${sourceOpen ? "open" : ""}`}>
-        <div className="source-title"><div><span>Belge görünümü</span><small>PDF sayfası ve çıkarılmış metin</small></div><div className="source-actions"><button onClick={() => inputRef.current?.click()} title="Mevcut belgeyi kapatmadan başka bir PDF aç"><FolderOpen size={15} /> Başka PDF aç</button><button className="close-source" onClick={() => setSourceOpen(false)} aria-label="Belge görünümünü kapat"><X size={15} /></button></div></div>
-        {hasDocument && <div className="source-tabs" role="tablist" aria-label="Kaynak görünümü">
-          <button className={sourceMode === "pdf" ? "active" : ""} onClick={() => setSourceMode("pdf")} disabled={!pdfData} role="tab" aria-selected={sourceMode === "pdf"}><FileImage size={13} /> PDF</button>
-          <button className={sourceMode === "text" ? "active" : ""} onClick={() => setSourceMode("text")} role="tab" aria-selected={sourceMode === "text"}><ScanText size={13} /> Metin</button>
-        </div>}
-        {hasDocument ? <article className={`paper ${sourceMode === "pdf" ? "pdf-mode" : ""}`}><header><strong>{fileName.toUpperCase()}</strong><span>{String(sourcePage).padStart(2, "0")}</span></header>{sourceMode === "pdf" && pdfData ? <PdfPreview data={pdfData} pageNumber={sourcePage} /> : <p>{sourceExcerpt ? highlightedText(sourceExcerpt, sourceTerms) : "Bu sayfada seçilebilir metin bulunamadı."}</p>}<footer><button disabled={sourcePage <= 1} onClick={() => changePage(sourcePage - 1)} aria-label="Önceki sayfa"><ChevronLeft size={16} /></button><span>Sayfa {sourcePage} / {pages.length}</span><button disabled={sourcePage >= pages.length} onClick={() => changePage(sourcePage + 1)} aria-label="Sonraki sayfa"><ChevronRight size={16} /></button></footer></article> : <div className="source-empty"><FileText size={24} /><p>Kaynak belgeyi görmek için bir PDF aç.</p></div>}
-        <p className="local-note"><LockKeyhole size={13} /> İçerik yalnızca bu cihazdaki yerel kütüphanede saklanır.</p>
+        <div className="source-title">
+          <div>
+            <span>{t.sourcePanelTitle}</span>
+            <small>{t.sourcePanelSub}</small>
+          </div>
+          <div className="source-actions">
+            <button className="close-source" type="button" onClick={() => inputRef.current?.click()} title={t.openAnother} aria-label={t.openAnother}>
+              <FolderOpen size={13} />
+            </button>
+            <button className="close-source" type="button" onClick={() => setSourceOpen(false)} aria-label={t.closeSourcePanel}>
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+
+        {hasDocument && (
+          <div className="source-tabs" role="tablist" aria-label={t.sourcePanelTitle}>
+            <button
+              className={sourceMode === "pdf" ? "active" : ""}
+              type="button"
+              onClick={() => setSourceMode("pdf")}
+              disabled={!pdfData}
+              role="tab"
+              aria-selected={sourceMode === "pdf"}
+            >
+              <FileImage size={13} /> {t.tabPdf}
+            </button>
+            <button
+              className={sourceMode === "text" ? "active" : ""}
+              type="button"
+              onClick={() => setSourceMode("text")}
+              role="tab"
+              aria-selected={sourceMode === "text"}
+            >
+              <ScanText size={13} /> {t.tabText}
+            </button>
+          </div>
+        )}
+
+        {hasDocument ? (
+          <article className={`paper ${sourceMode === "pdf" ? "pdf-mode" : ""}`}>
+            <header>
+              <strong>{fileName.toUpperCase()}</strong>
+              <span>{String(sourcePage).padStart(2, "0")}</span>
+            </header>
+            {sourceMode === "pdf" && pdfData ? (
+              <PdfPreview
+                data={pdfData}
+                pageNumber={sourcePage}
+                loadingLabel={t.pdfLoading}
+                errorLabel={t.pdfError}
+              />
+            ) : (
+              <p>{sourceExcerpt ? highlightedText(sourceExcerpt, sourceTerms) : t.noExtractableText}</p>
+            )}
+            <footer>
+              <button
+                type="button"
+                disabled={sourcePage <= 1}
+                onClick={() => changePage(sourcePage - 1)}
+                aria-label={t.prevPage}
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <span>{t.pageOf(sourcePage, pages.length)}</span>
+              <button
+                type="button"
+                disabled={sourcePage >= pages.length}
+                onClick={() => changePage(sourcePage + 1)}
+                aria-label={t.nextPage}
+              >
+                <ChevronRight size={15} />
+              </button>
+            </footer>
+          </article>
+        ) : (
+          <div className="source-empty">
+            <FileText size={24} />
+            <p>{t.sourceEmpty}</p>
+          </div>
+        )}
+
+        <p className="local-note">
+          <LockKeyhole size={12} /> {t.localNote}
+        </p>
       </aside>
 
-      <input ref={inputRef} className="file-input" type="file" accept="application/pdf,.pdf" onChange={(event) => void openPdf(event.target.files?.[0])} />
+      <input
+        ref={inputRef}
+        className="file-input"
+        type="file"
+        accept=".pdf,.md,.markdown,.txt,application/pdf,text/markdown,text/plain"
+        onChange={(event) => void openFile(event.target.files?.[0])}
+      />
     </div>
   );
 }

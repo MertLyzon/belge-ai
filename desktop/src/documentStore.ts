@@ -7,6 +7,13 @@ export type PdfPage = {
   headings?: string[];
 };
 
+export type Citation = {
+  docId?: string;
+  docName?: string;
+  page: number;
+  snippet: string;
+};
+
 export type SearchResult = {
   answer: string;
   page: number;
@@ -14,12 +21,16 @@ export type SearchResult = {
   terms: string[];
   kind?: "direct" | "extractive" | "not-found" | "ollama";
   model?: string;
+  citations?: Citation[];
+  scope?: "document" | "library";
 };
 
 export type ChatMessage = SearchResult & {
   id: number;
   question: string;
 };
+
+export type DocumentFileType = "pdf" | "markdown" | "text";
 
 export type StoredDocument = {
   id: string;
@@ -29,14 +40,15 @@ export type StoredDocument = {
   pages: PdfPage[];
   messages: ChatMessage[];
   data?: ArrayBuffer;
+  fileType?: DocumentFileType;
 };
 
-export type StoredDocumentSummary = Pick<StoredDocument, "id" | "name" | "size" | "savedAt"> & {
+export type StoredDocumentSummary = Pick<StoredDocument, "id" | "name" | "size" | "savedAt" | "fileType"> & {
   pageCount: number;
   hasOriginal: boolean;
 };
 
-const databaseName = "belge-ai-library";
+const databaseName = "folio-library";
 const databaseVersion = 1;
 const storeName = "documents";
 
@@ -50,14 +62,14 @@ function openDatabase() {
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Yerel belge kütüphanesi açılamadı."));
+    request.onerror = () => reject(request.error ?? new Error("Could not open local document library."));
   });
 }
 
 function requestResult<T>(request: IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Yerel veriye erişilemedi."));
+    request.onerror = () => reject(request.error ?? new Error("Could not read local data."));
   });
 }
 
@@ -69,9 +81,27 @@ export async function listStoredDocuments(): Promise<StoredDocumentSummary[]> {
     );
     return documents
       .sort((a, b) => b.savedAt - a.savedAt)
-      .map(({ id, name, size, savedAt, pages, data }) => ({
-        id, name, size, savedAt, pageCount: pages.length, hasOriginal: Boolean(data),
+      .map(({ id, name, size, savedAt, pages, data, fileType }) => ({
+        id,
+        name,
+        size,
+        savedAt,
+        pageCount: pages.length,
+        hasOriginal: Boolean(data),
+        fileType: fileType ?? (name.toLowerCase().endsWith(".md") ? "markdown" : name.toLowerCase().endsWith(".txt") ? "text" : "pdf"),
       }));
+  } finally {
+    database.close();
+  }
+}
+
+export async function listFullStoredDocuments(): Promise<StoredDocument[]> {
+  const database = await openDatabase();
+  try {
+    const documents = await requestResult(
+      database.transaction(storeName, "readonly").objectStore(storeName).getAll() as IDBRequest<StoredDocument[]>,
+    );
+    return documents.sort((a, b) => b.savedAt - a.savedAt);
   } finally {
     database.close();
   }

@@ -5,6 +5,7 @@ export interface OllamaStatus {
 }
 
 export interface GroundedPassage {
+  docName?: string;
   page: number;
   text: string;
   score: number;
@@ -39,18 +40,18 @@ export function buildGroundedRagPrompt(
   documentName: string,
 ): string {
   const contextBlocks = passages
-    .slice(0, 5)
-    .map((p) => `[Page ${p.page}] ${p.text}`)
+    .slice(0, 6)
+    .map((p) => (p.docName ? `[${p.docName} · Page ${p.page}] ${p.text}` : `[Page ${p.page}] ${p.text}`))
     .join("\n\n");
 
   return [
-    "You are belge.ai, a strict local-first document assistant.",
-    "Answer the user's question ONLY using the provided excerpts from the document.",
-    "Reply in the same language as the user's question (Turkish or English).",
-    "Keep the answer concise, direct, and cite the source page like (Page 2) or (Sayfa 2).",
+    "You are Folio, a strict local-first document assistant.",
+    "Answer the user's question ONLY using the provided excerpts from the document(s).",
+    "Reply in the same language as the user's question (English or Turkish).",
+    "Keep the answer concise, direct, and cite the source page like (Page 2) or (filename · Page 2).",
     "If the excerpts do not contain the answer, say so plainly without guessing.",
     "",
-    `Document: ${documentName}`,
+    `Scope: ${documentName}`,
     "Excerpts:",
     contextBlocks,
     "",

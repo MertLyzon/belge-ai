@@ -2,5 +2,5 @@
 pub fn run() {
     tauri::Builder::default()
         .run(tauri::generate_context!())
-        .expect("belge.ai başlatılamadı");
+        .expect("Failed to start Folio");
 }
