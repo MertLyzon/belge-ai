@@ -7,7 +7,8 @@ import {
 } from "lucide-react";
 import "./App.css";
 import PdfPreview from "./PdfPreview";
-import { answerQuestion, suggestedQuestions } from "./chatEngine";
+import { answerQuestion, queryTerms, retrieveTopPassages, suggestedQuestions } from "./chatEngine";
+import { askOllamaGrounded, checkOllamaStatus, type OllamaStatus } from "./ollamaClient";
 import {
   deleteStoredDocument, getStoredDocument, listStoredDocuments, saveDocumentMessages,
   saveStoredDocument, type ChatMessage, type PdfPage,
@@ -166,6 +167,9 @@ function App() {
   const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
   const [sourceMode, setSourceMode] = useState<"pdf" | "text">("text");
   const [summaryExpanded, setSummaryExpanded] = useState(true);
+  const [ollama, setOllama] = useState<OllamaStatus>({ available: false, models: [], baseUrl: "http://127.0.0.1:11434" });
+  const [useOllama, setUseOllama] = useState(false);
+  const [selectedModel, setSelectedModel] = useState("");
 
   const hasDocument = pages.length > 0;
   const summary = useMemo(() => (hasDocument ? makeSummary(pages) : ""), [hasDocument, pages]);
@@ -188,6 +192,12 @@ function App() {
 
   useEffect(() => {
     void refreshLibrary();
+    void checkOllamaStatus().then((st) => {
+      setOllama(st);
+      if (st.available && st.models[0]) {
+        setSelectedModel(st.models[0]);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -363,13 +373,52 @@ function App() {
     }
   }
 
+  async function loadSampleRunbook() {
+    if (status === "processing") return;
+    try {
+      const response = await fetch("/samples/it-network-runbook.pdf");
+      if (!response.ok) throw new Error("Örnek IT Runbook PDF dosyası yüklenemedi.");
+      const blob = await response.blob();
+      const sampleFile = new File([blob], "it-network-runbook.pdf", {
+        type: "application/pdf",
+        lastModified: 1735200000000,
+      });
+      await openPdf(sampleFile);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Örnek belge açılamadı.");
+      setStatus("error");
+    }
+  }
+
   async function ask(value = question) {
     const clean = value.trim();
     if (!clean || status !== "ready" || isAnswering) return;
     setQuestion("");
     setIsAnswering(true);
-    await new Promise((resolve) => window.setTimeout(resolve, 260));
-    const result = answerQuestion(clean, pages);
+    let result = answerQuestion(clean, pages);
+    if (useOllama && ollama.available && selectedModel) {
+      const passages = retrieveTopPassages(clean, pages, 5);
+      const llmReply = await askOllamaGrounded({
+        question: clean,
+        passages,
+        documentName: fileName,
+        model: selectedModel,
+        baseUrl: ollama.baseUrl,
+      });
+      if (llmReply && passages[0]) {
+        const primaryPage = passages[0].page;
+        result = {
+          answer: llmReply,
+          page: primaryPage,
+          excerpt: pages.find((p) => p.number === primaryPage)?.text.slice(0, 1800) ?? passages[0].text,
+          terms: queryTerms(clean),
+          kind: "ollama",
+          model: selectedModel,
+        };
+      }
+    } else {
+      await new Promise((resolve) => window.setTimeout(resolve, 220));
+    }
     messageId.current += 1;
     const nextMessage = { id: messageId.current, question: clean, ...result };
     setMessages((current) => {
@@ -457,6 +506,30 @@ function App() {
             <button className="delete-document" onClick={() => void removeStoredDocument(document.id)} title="Kütüphaneden kaldır" aria-label={`${document.name} belgesini kütüphaneden kaldır`}><Trash2 size={13} /></button>
           </div>)}
         </div>
+        <div className="privacy-card" style={{ marginBottom: 8 }}>
+          <Sparkles size={17} />
+          <div style={{ width: "100%" }}>
+            <strong>{ollama.available ? "Yerel LLM (Ollama)" : "Çevrimdışı BM25 Motor"}</strong>
+            {ollama.available ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, cursor: "pointer" }}>
+                  <input type="checkbox" checked={useOllama} onChange={(e) => setUseOllama(e.target.checked)} />
+                  RAG
+                </label>
+                <select
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  disabled={!useOllama}
+                  style={{ fontSize: 11, maxWidth: 128 }}
+                >
+                  {ollama.models.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </div>
+            ) : (
+              <p>Ollama çalışıyorsa otomatik algılanır.</p>
+            )}
+          </div>
+        </div>
         <div className="privacy-card"><LockKeyhole size={17} /><div><strong>Tamamen yerel</strong><p>Belgeler ve sorular cihazından dışarı çıkmaz.</p></div></div>
       </aside>
 
@@ -476,14 +549,14 @@ function App() {
           <div className="conversation" ref={conversationRef}>
             {error && <div className="error-banner" role="alert"><div><strong>Bir sorun oluştu</strong><span>{error}</span></div><button onClick={() => { setError(""); setStatus(hasDocument ? "ready" : "idle"); }} aria-label="Hatayı kapat"><X size={15} /></button></div>}
 
-            {!hasDocument && status !== "processing" && <section className="empty-state"><div className="empty-visual"><BookOpenText size={30} /></div><span className="eyebrow">YEREL PDF ASİSTANI</span><h2>Belgeni aç, aradığın bilgiyi saniyeler içinde bul.</h2><p>Özet çıkar, sorular sor ve her yanıtın dayandığı sayfayı anında görüntüle.</p><button onClick={() => inputRef.current?.click()}><FolderOpen size={17} /> PDF seç</button><small>PDF · En fazla 50 MB · İnternet bağlantısı gerekmez</small></section>}
+            {!hasDocument && status !== "processing" && <section className="empty-state"><div className="empty-visual"><BookOpenText size={30} /></div><span className="eyebrow">YEREL PDF ASİSTANI</span><h2>Belgeni aç, aradığın bilgiyi saniyeler içinde bul.</h2><p>Özet çıkar, sorular sor ve her yanıtın dayandığı sayfayı anında görüntüle.</p><div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center" }}><button onClick={() => inputRef.current?.click()}><FolderOpen size={17} /> PDF seç</button><button type="button" className="header-button" onClick={() => void loadSampleRunbook()} style={{ height: 42, padding: "0 16px" }}><FileText size={16} /> Örnek IT Runbook aç</button></div><small>PDF · En fazla 50 MB · İnternet bağlantısı gerekmez</small></section>}
             {status === "processing" && <section className="processing-card"><div className="processing-orbit"><LoaderCircle size={25} className="spinner" /></div><div><h2>Belge hazırlanıyor</h2><p>{processingLabel}</p></div></section>}
 
             {hasDocument && <>
               <section className={`summary-card ${summaryExpanded ? "" : "collapsed"}`}><div className="summary-heading"><span className="response-icon violet"><Sparkles size={17} /></span><div><small>OTOMATİK ÖZET</small><h2>Belgenin kısa özeti</h2></div><div className="summary-actions"><button onClick={() => setSummaryExpanded((expanded) => !expanded)} title={summaryExpanded ? "Özeti daralt" : "Özeti göster"}>{summaryExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button><button onClick={() => void copyText(summary, 0)} title="Özeti kopyala">{copiedId === 0 ? <Check size={14} /> : <Clipboard size={14} />}</button></div></div>{summaryExpanded && <><p>{summary}</p><div className="tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}</div></>}</section>
               {messages.length === 0 && <section className="suggestions"><small>HIZLI BAŞLANGIÇ</small><h3>Bu belgeye ne sormak istersin?</h3><div>{suggestionItems.map((item) => <button key={item} onClick={() => void ask(item)}>{item}<ArrowUp size={13} /></button>)}</div></section>}
               <div className="message-list">
-                {messages.map((message, index) => <article className="message-pair" key={message.id}><div className="user-message"><span>{message.question}</span></div><div className="assistant-message"><span className="response-icon"><MessageSquareText size={17} /></span><div className="answer-copy"><div className="answer-heading"><h2>{message.kind === "direct" ? "Akıllı belge yanıtı" : message.kind === "not-found" ? "Belgede bulunamadı" : "Belgeden bulunan yanıt"}</h2><button onClick={() => void copyAnswer(message)} title="Yanıtı kopyala">{copiedId === message.id ? <Check size={14} /> : <Clipboard size={14} />}</button></div><p>{message.answer}</p>{message.kind !== "not-found" && <button className="source-chip" onClick={() => showSource(message.page, message.terms, "text")}><Highlighter size={14} /> Sayfa {message.page} · Kaynağı görüntüle</button>}{index === messages.length - 1 && !isAnswering && <div className="follow-up"><span>Devam etmek için</span><div>{suggestionItems.filter((item) => item !== message.question).slice(0, 2).map((item) => <button key={item} onClick={() => void ask(item)}>{item}</button>)}</div></div>}</div></div></article>)}
+                {messages.map((message, index) => <article className="message-pair" key={message.id}><div className="user-message"><span>{message.question}</span></div><div className="assistant-message"><span className="response-icon"><MessageSquareText size={17} /></span><div className="answer-copy"><div className="answer-heading"><h2>{message.kind === "ollama" ? `Yerel LLM (${message.model ?? "Ollama"})` : message.kind === "direct" ? "Akıllı belge yanıtı" : message.kind === "not-found" ? "Belgede bulunamadı" : "Belgeden bulunan yanıt"}</h2><button onClick={() => void copyAnswer(message)} title="Yanıtı kopyala">{copiedId === message.id ? <Check size={14} /> : <Clipboard size={14} />}</button></div><p>{message.answer}</p>{message.kind !== "not-found" && <button className="source-chip" onClick={() => showSource(message.page, message.terms, "text")}><Highlighter size={14} /> Sayfa {message.page} · Kaynağı görüntüle</button>}{index === messages.length - 1 && !isAnswering && <div className="follow-up"><span>Devam etmek için</span><div>{suggestionItems.filter((item) => item !== message.question).slice(0, 2).map((item) => <button key={item} onClick={() => void ask(item)}>{item}</button>)}</div></div>}</div></div></article>)}
                 {isAnswering && <div className="assistant-message thinking"><span className="response-icon"><LoaderCircle size={17} className="spinner" /></span><div><h2>Belgede aranıyor</h2><span><i /><i /><i /></span></div></div>}
               </div>
               <div className="conversation-end" ref={conversationEndRef} />

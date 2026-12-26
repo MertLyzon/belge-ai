@@ -1,0 +1,124 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R] /Count 3 >>
+endobj
+4 0 obj
+<< /Length 2020 >>
+stream
+BT
+/F2 17 Tf 1 0 0 1 54 744 Tm (IT Operations Network Troubleshooting Runbook) Tj
+/F2 17 Tf 1 0 0 1 54 720 Tm (\(SOP-NET-01\)) Tj
+/F1 10.5 Tf 1 0 0 1 54 696 Tm (Version 1.3 | Synthetic Reference Guide | Offline-First Standard Operating Procedure) Tj
+/F2 13 Tf 1 0 0 1 54 671 Tm (1. Bottom-Up Diagnostic Order) Tj
+/F1 10.5 Tf 1 0 0 1 54 652 Tm (Always isolate network incidents from the lowest layer upward and stop at the first) Tj
+/F1 10.5 Tf 1 0 0 1 54 637 Tm (failure:) Tj
+/F1 10.5 Tf 1 0 0 1 54 622 Tm (1\) Local IP & DHCP -> 2\) Default Gateway -> 3\) Internet by IP \(1.1.1.1:443\) -> 4\) DNS ->) Tj
+/F1 10.5 Tf 1 0 0 1 54 607 Tm (5\) HTTPS/TLS -> 6\) Target TCP Ports.) Tj
+/F1 10.5 Tf 1 0 0 1 54 592 Tm (Primary command: python3 netdoctor.py --dns-compare --jitter --clock --mtu) Tj
+/F2 13 Tf 1 0 0 1 54 567 Tm (2. DHCP Link-Local \(169.254.x.x\) Remediation) Tj
+/F1 10.5 Tf 1 0 0 1 54 548 Tm (Symptom: Workstation or POS terminal reports 169.254.x.x address and cannot reach the) Tj
+/F1 10.5 Tf 1 0 0 1 54 533 Tm (default gateway.) Tj
+/F1 10.5 Tf 1 0 0 1 54 518 Tm (Step 1: Verify physical ethernet link LED or Wi-Fi SSID association.) Tj
+/F1 10.5 Tf 1 0 0 1 54 503 Tm (Step 2: Renew lease on Windows via ipconfig /release && ipconfig /renew \(or reconnect) Tj
+/F1 10.5 Tf 1 0 0 1 54 488 Tm (NIC on macOS/Linux\).) Tj
+/F1 10.5 Tf 1 0 0 1 54 473 Tm (Step 3: Check DHCP scope utilization on the branch router; alert if pool usage exceeds) Tj
+/F1 10.5 Tf 1 0 0 1 54 458 Tm (85 percent.) Tj
+/F2 13 Tf 1 0 0 1 54 433 Tm (3. DNS Resolution & Split-DNS Verification) Tj
+/F1 10.5 Tf 1 0 0 1 54 414 Tm (Run python3 netdoctor.py --dns-compare to query 1.1.1.1 and 8.8.8.8 over UDP port 53) Tj
+/F1 10.5 Tf 1 0 0 1 54 399 Tm (without external tools.) Tj
+/F1 10.5 Tf 1 0 0 1 54 384 Tm (If public resolvers succeed while the local resolver times out, restart the site DNS) Tj
+/F1 10.5 Tf 1 0 0 1 54 369 Tm (forwarder and flush client cache.) Tj
+/F1 9 Tf 1 0 0 1 54 38 Tm (SOP-NET-01 | Synthetic IT Runbook | Page 1 of 3) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 1827 >>
+stream
+BT
+/F2 17 Tf 1 0 0 1 54 744 Tm (Service Ports, Endpoint Checks & TLS / VPN Diagnostics) Tj
+/F2 13 Tf 1 0 0 1 54 710 Tm (4. Standard Site Service Ports) Tj
+/F1 10.5 Tf 1 0 0 1 54 691 Tm (Receipt Printer: TCP port 9100 \(static or reserved DHCP IP recommended, e.g.) Tj
+/F1 10.5 Tf 1 0 0 1 54 676 Tm (10.0.4.50:9100\).) Tj
+/F1 10.5 Tf 1 0 0 1 54 661 Tm (POS Payment Terminal: TCP port 8443 \(outbound TLS to payment gateway\).) Tj
+/F1 10.5 Tf 1 0 0 1 54 646 Tm (DNS Resolution: UDP port 53 | NTP Time Sync: UDP port 123 | Web & APIs: TCP port 443.) Tj
+/F1 10.5 Tf 1 0 0 1 54 631 Tm (Endpoint verification command: python3 netdoctor.py --tcp 10.0.4.50:9100 --markdown) Tj
+/F2 13 Tf 1 0 0 1 54 606 Tm (5. TLS Certificate & NTP Clock Drift) Tj
+/F1 10.5 Tf 1 0 0 1 54 587 Tm (Symptom: HTTPS requests fail with certificate validation errors or MFA tokens are) Tj
+/F1 10.5 Tf 1 0 0 1 54 572 Tm (rejected.) Tj
+/F1 10.5 Tf 1 0 0 1 54 557 Tm (Step 1: Run python3 netdoctor.py --clock to check NTP offset against pool.ntp.org \(must) Tj
+/F1 10.5 Tf 1 0 0 1 54 542 Tm (stay within 5 seconds\).) Tj
+/F1 10.5 Tf 1 0 0 1 54 527 Tm (Step 2: Compare Python CA trust store against system curl output to detect corporate) Tj
+/F1 10.5 Tf 1 0 0 1 54 512 Tm (proxy root CA mismatches.) Tj
+/F1 10.5 Tf 1 0 0 1 54 497 Tm (Step 3: Flag any TLS certificate expiring in less than 14 days for proactive renewal.) Tj
+/F2 13 Tf 1 0 0 1 54 472 Tm (6. VPN & PPPoE Path MTU Fragmentation) Tj
+/F1 10.5 Tf 1 0 0 1 54 453 Tm (Run python3 netdoctor.py --mtu to test 1500-byte and 1400-byte DF probes.) Tj
+/F1 10.5 Tf 1 0 0 1 54 438 Tm (If 1500 bytes fragments while 1400 bytes passes, configure TCP MSS clamping to 1360) Tj
+/F1 10.5 Tf 1 0 0 1 54 423 Tm (bytes on the WAN router.) Tj
+/F1 9 Tf 1 0 0 1 54 38 Tm (SOP-NET-01 | Synthetic IT Runbook | Page 2 of 3) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 1815 >>
+stream
+BT
+/F2 17 Tf 1 0 0 1 54 744 Tm (Escalation Matrix, SLA Targets & Ticket Handoff) Tj
+/F2 13 Tf 1 0 0 1 54 710 Tm (7. Incident Priority & SLA Targets) Tj
+/F1 10.5 Tf 1 0 0 1 54 691 Tm (P1 Critical \(Full site outage or POS offline\): SLA target 60 minutes. Escalate to Tier-2) Tj
+/F1 10.5 Tf 1 0 0 1 54 676 Tm (Network Ops within 15 minutes.) Tj
+/F1 10.5 Tf 1 0 0 1 54 661 Tm (P2 High \(Receipt printer down on TCP 9100 or DNS degradation\): SLA target 120 minutes.) Tj
+/F1 10.5 Tf 1 0 0 1 54 646 Tm (Assign to Field IT.) Tj
+/F1 10.5 Tf 1 0 0 1 54 631 Tm (P3 Medium \(Intermittent latency or single workstation issue\): SLA target 240 minutes.) Tj
+/F1 10.5 Tf 1 0 0 1 54 616 Tm (P4 Low \(Informational request or scheduled maintenance\): SLA target 480 minutes.) Tj
+/F2 13 Tf 1 0 0 1 54 591 Tm (8. Structured Evidence & Handoff to ticket-lens) Tj
+/F1 10.5 Tf 1 0 0 1 54 572 Tm (Before escalating any P1 or P2 incident, pipe structured diagnostic output directly into) Tj
+/F1 10.5 Tf 1 0 0 1 54 557 Tm (ticket-lens:) Tj
+/F1 10.5 Tf 1 0 0 1 54 542 Tm (Command: python3 netdoctor.py --jsonl --site STORE-004 | python3 run.py import-netdoctor) Tj
+/F1 10.5 Tf 1 0 0 1 54 527 Tm (- --auto-ticket) Tj
+/F2 13 Tf 1 0 0 1 54 502 Tm (9. Rollback & Closure Checklist) Tj
+/F1 10.5 Tf 1 0 0 1 54 483 Tm (Step 1: Confirm zero packet loss and stable RTT with python3 netdoctor.py --jitter.) Tj
+/F1 10.5 Tf 1 0 0 1 54 468 Tm (Step 2: Save a healthy reference snapshot via python3 netdoctor.py --save baseline.json) Tj
+/F1 10.5 Tf 1 0 0 1 54 453 Tm (for future --diff checks.) Tj
+/F1 10.5 Tf 1 0 0 1 54 438 Tm (Step 3: Document root cause and verified workaround in the ticket notes before marking) Tj
+/F1 10.5 Tf 1 0 0 1 54 423 Tm (status Resolved.) Tj
+/F1 9 Tf 1 0 0 1 54 38 Tm (SOP-NET-01 | Synthetic IT Runbook | Page 3 of 3) Tj
+ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Type /Catalog /Pages 3 0 R >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000154 00000 n 
+0000000223 00000 n 
+0000002295 00000 n 
+0000002431 00000 n 
+0000004310 00000 n 
+0000004446 00000 n 
+0000006313 00000 n 
+0000006449 00000 n 
+trailer
+<< /Size 11 /Root 10 0 R >>
+startxref
+6499
+%%EOF

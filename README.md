@@ -1,28 +1,23 @@
 # belge.ai
 
-Local-first, privacy-focused PDF document assistant. `belge.ai` extracts PDF text on-device, answers questions from the document and links every answer to its source page.
+Local-first, privacy-focused PDF document & IT runbook assistant. `belge.ai` extracts PDF text on-device, ranks passages with BM25, answers questions with page-level citations, and optionally connects to a local [Ollama](https://ollama.com) model for grounded offline RAG.
 
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white)
 
+![belge.ai Desktop UI with IT Runbook Preview](assets/ui-preview.png)
+
 ## Highlights
 
 - Native Windows and macOS desktop application built with Tauri
-- Page-by-page PDF extraction with PDF.js
-- Multilingual, document-aware local answers for CVs, contracts and reports
-- Direct CV answers for identity, experience, education, skills and contact details
-- Layout-aware PDF extraction that preserves lines and section headings
-- Local summaries, keyword analysis and document search
-- Answers linked to the original source page
-- Real PDF page preview with a searchable extracted-text view
-- Conversation history with copyable answers
-- Responsive source panel with highlighted search terms
-- Searchable persistent document library
-- Processing progress, clear empty states and practical error messages
-- Drag-and-drop and native file selection
-- No uploads, accounts or API keys required
-- Local document library keeps extracted text and conversations available between sessions
+- Page-by-page layout-aware PDF extraction with PDF.js
+- **BM25 Passage Ranking & IT Runbook / SOP Intelligence:** Detects technical runbooks and SOPs, extracts ports, CLI commands, troubleshooting steps, and SLA/escalation rules with source page citations
+- **Optional Local LLM RAG (Ollama):** Auto-detects local Ollama (`http://127.0.0.1:11434`), grounds answers strictly in top BM25 excerpts (`[Page N]`), and falls back seamlessly to the deterministic offline engine when Ollama is not running
+- **Bundled Synthetic Sample Runbook:** One-click `it-network-runbook.pdf` loader on the empty state to test multi-page Q&A and PDF preview immediately
+- Direct CV answers for identity, experience, education, skills, and contact details
+- Real PDF page preview with a searchable extracted-text view and highlighted terms
+- Persistent local document library and conversation history (no uploads, accounts, or API keys)
 
 ## Project structure
 
@@ -51,18 +46,25 @@ npm run tauri build
 
 ## Current answer engine
 
-The current version is deliberately API-free. It identifies common document types and question intent, maps Turkish and English concepts, extracts structured CV details and falls back to source-grounded passage ranking. This keeps the app fast, private and fully offline while handling natural questions more reliably.
+By default, `belge.ai` runs 100% offline with zero API calls: it identifies document types (CVs, IT runbooks/SOPs, contracts, reports), maps Turkish and English concepts, ranks multi-page passages with **BM25**, and cites the exact source page. When [Ollama](https://ollama.com) is running locally, you can toggle **Local LLM (Ollama) RAG** in the sidebar to synthesize natural answers strictly grounded in the retrieved `[Page N]` excerpts.
+
+## Tests
+
+```bash
+cd desktop
+npm run test:chat   # 18 automated checks (CV, contracts, IT runbooks, BM25, Ollama RAG prompt)
+npm run build       # TypeScript typecheck + Vite production bundle
+```
 
 ## Roadmap
 
 - [x] Native desktop application
 - [x] Page-based PDF extraction
-- [x] Local search with real source pages
+- [x] BM25 local search with real source pages & IT Runbook/SOP awareness
 - [x] Persistent local document library
 - [x] Original PDF page preview
-- [ ] Embedding-based semantic search
-- [ ] Optional local LLM through Ollama
-- [ ] Optional OpenAI-powered RAG mode
+- [x] Optional local LLM RAG through Ollama
+- [ ] Vector embedding hybrid search
 - [ ] Signed macOS and Windows installers
 
 ## License

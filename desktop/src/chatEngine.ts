@@ -16,6 +16,10 @@ const concepts: Record<string, string[]> = {
   contact: ["iletisim", "telefon", "email", "eposta", "adres", "contact", "phone", "mail", "linkedin"],
   date: ["tarih", "sure", "zaman", "gun", "hafta", "ay", "yil", "basla", "bitis", "date", "duration", "day", "week", "month", "year", "start", "end"],
   obligation: ["yukumluluk", "sorumluluk", "gorev", "taahhut", "zorunlu", "obligation", "responsibility", "duty", "commitment", "required"],
+  ports: ["port", "portlar", "tcp", "udp", "endpoint", "ip", "baglanti", "socket"],
+  commands: ["komut", "komutlar", "command", "commands", "cli", "terminal", "calistir", "run"],
+  escalation: ["eskalasyon", "escalation", "sla", "tier", "p1", "p2", "oncall", "yonlendir", "hedef"],
+  troubleshooting: ["adim", "adimlar", "cozum", "giderme", "troubleshooting", "remediation", "fix", "rollback", "steps", "procedure", "prosedur"],
 };
 
 const cvHeadingAliases: Record<string, string[]> = {
@@ -73,10 +77,27 @@ function looksLikeCv(pages: PdfPage[]) {
   return signals.filter((signal) => signal.test(text)).length >= 3;
 }
 
+export function looksLikeRunbook(pages: PdfPage[]) {
+  const text = documentText(pages);
+  const signals = [
+    /\b(runbook|playbook|sop|standard operating procedure|troubleshooting)\b/,
+    /\b(escalation|remediation|rollback|incident|sla|tier\s*[123]|p[123])\b/,
+    /\b(dns|dhcp|tcp|udp|tls|ssl|vpn|mtu|ntp|gateway|firewall|subnet)\b/,
+    /\b(netdoctor|ipconfig|ifconfig|ping|curl|systemctl|powershell)\b/,
+    /\b(ariza|prosedur|sorun giderme|eskalasyon|komut|yonerge)\b/,
+    /\bport\s*\d{2,5}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b/,
+  ];
+  return signals.filter((signal) => signal.test(text)).length >= 3;
+}
+
 export function suggestedQuestions(pages: PdfPage[]) {
-  return looksLikeCv(pages)
-    ? ["Bu CV kime ait?", "Adayın deneyimleri neler?", "Hangi becerilere sahip?"]
-    : ["Bu belgenin içeriği ne?", "Belgedeki önemli bilgileri çıkar", "Önemli tarih ve süreleri bul"];
+  if (looksLikeCv(pages)) {
+    return ["Bu CV kime ait?", "Adayın deneyimleri neler?", "Hangi becerilere sahip?"];
+  }
+  if (looksLikeRunbook(pages)) {
+    return ["Hangi portlar ve komutlar kullanılıyor?", "Sorun giderme adımları neler?", "Eskalasyon ve SLA kuralları ne?"];
+  }
+  return ["Bu belgenin içeriği ne?", "Belgedeki önemli bilgileri çıkar", "Önemli tarih ve süreleri bul"];
 }
 
 function intentFor(question: string, isCv: boolean) {
@@ -237,13 +258,121 @@ function chunks(pages: PdfPage[]) {
   }).filter((row) => row.text.trim().length > 12);
 }
 
-function matchScore(text: string, terms: string[]) {
-  const words = normalize(text).split(/\s+/);
-  return terms.reduce((score, term) => score + words.reduce((inner, word) => {
-    if (word === term) return inner + 4;
-    if (term.length >= 5 && (word.startsWith(term) || term.startsWith(word))) return inner + 2;
-    return inner;
-  }, 0), 0);
+function bm25Rank(
+  rows: Array<{ page: number; text: string; isHeading?: boolean }>,
+  terms: string[],
+  rawQuery: string,
+) {
+  if (!rows.length || !terms.length) return [];
+  const k1 = 1.5;
+  const b = 0.75;
+  const tokenized = rows.map((row) => {
+    const words = normalize(row.text).split(/\s+/).filter(Boolean);
+    const tf = new Map<string, number>();
+    for (const w of words) tf.set(w, (tf.get(w) ?? 0) + 1);
+    return { ...row, words, tf };
+  });
+  const totalDocs = tokenized.length;
+  const avgdl = tokenized.reduce((sum, d) => sum + d.words.length, 0) / Math.max(1, totalDocs);
+
+  const df = new Map<string, number>();
+  for (const term of terms) {
+    let count = 0;
+    for (const doc of tokenized) {
+      if (doc.words.some((w) => w === term || (term.length >= 5 && (w.startsWith(term) || term.startsWith(w))))) {
+        count += 1;
+      }
+    }
+    df.set(term, count);
+  }
+
+  const normalizedQuery = normalize(rawQuery);
+  return tokenized
+    .map((doc) => {
+      const dl = doc.words.length;
+      let score = 0;
+      for (const term of terms) {
+        const docFreq = df.get(term) ?? 0;
+        if (docFreq === 0) continue;
+        let freq = doc.tf.get(term) ?? 0;
+        if (freq === 0 && term.length >= 5) {
+          for (const [w, c] of doc.tf.entries()) {
+            if (w.startsWith(term) || term.startsWith(w)) freq += c * 0.65;
+          }
+        }
+        if (freq <= 0) continue;
+        const idf = Math.log(1 + (totalDocs - docFreq + 0.5) / (docFreq + 0.5));
+        score += idf * ((freq * (k1 + 1)) / (freq + k1 * (1 - b + b * (dl / avgdl))));
+      }
+      if (score > 0 && normalizedQuery.length >= 6 && normalize(doc.text).includes(normalizedQuery)) {
+        score *= 1.35;
+      }
+      if (score > 0 && doc.isHeading) {
+        score *= 1.15;
+      }
+      return { page: doc.page, text: doc.text, score };
+    })
+    .filter((row) => row.score > 0)
+    .sort((a, b) => b.score - a.score || b.text.length - a.text.length);
+}
+
+export function retrieveTopPassages(question: string, pages: PdfPage[], topK = 5) {
+  const terms = queryTerms(question);
+  const rows = chunks(pages);
+  const ranked = bm25Rank(rows, terms, question);
+  const unique: Array<{ page: number; text: string; score: number }> = [];
+  for (const item of ranked) {
+    if (unique.length >= topK) break;
+    const norm = normalize(item.text);
+    const dup = unique.some((u) => {
+      const uNorm = normalize(u.text);
+      return uNorm.includes(norm) || norm.includes(uNorm);
+    });
+    if (!dup) unique.push(item);
+  }
+  return unique;
+}
+
+function runbookAnswer(question: string, pages: PdfPage[]): SearchResult | undefined {
+  const norm = normalize(question);
+  const turkish = isTurkishQuestion(question);
+  const wantsPorts = concepts.ports.some((w) => norm.includes(normalize(w)));
+  const wantsCommands = concepts.commands.some((w) => norm.includes(normalize(w)));
+
+  if (wantsPorts || wantsCommands) {
+    const portHits: Array<{ page: number; line: string }> = [];
+    const cmdHits: Array<{ page: number; line: string }> = [];
+    for (const page of pages) {
+      for (const line of pageLines(page)) {
+        if (wantsPorts && /\b(tcp|udp|port\s*\d{2,5}|:\d{2,5}|\d{1,3}(?:\.\d{1,3}){3})\b/i.test(line)) {
+          portHits.push({ page: page.number, line });
+        }
+        if (wantsCommands && /\b(netdoctor|python3?|ipconfig|ifconfig|curl|ping|nslookup|dig|systemctl|tracert|traceroute)\b/i.test(line)) {
+          cmdHits.push({ page: page.number, line });
+        }
+      }
+    }
+    const combined = [...portHits.slice(0, 3), ...cmdHits.slice(0, 3)];
+    if (combined.length) {
+      const seen = new Set<string>();
+      const uniqueLines = combined.filter((item) => {
+        const key = normalize(item.line);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const primaryPage = uniqueLines[0].page;
+      const prefix = turkish ? "Runbook'ta geçen ilgili teknik detaylar: " : "Relevant technical details from the runbook: ";
+      return {
+        answer: prefix + uniqueLines.slice(0, 4).map((i) => `${i.line} (s.${i.page})`).join(" · "),
+        page: primaryPage,
+        excerpt: pages.find((p) => p.number === primaryPage)?.text.slice(0, 1800) ?? uniqueLines[0].line,
+        terms: queryTerms(question),
+        kind: "direct",
+      };
+    }
+  }
+  return undefined;
 }
 
 function compactRepeatedSentences(value: string) {
@@ -260,10 +389,9 @@ function compactRepeatedSentences(value: string) {
 
 function extractiveAnswer(question: string, pages: PdfPage[]): SearchResult {
   const terms = queryTerms(question);
-  const ranked = chunks(pages).map((row) => ({ ...row, score: matchScore(row.text, terms) }))
-    .sort((a, b) => b.score - a.score || b.text.length - a.text.length);
+  const ranked = retrieveTopPassages(question, pages, 5);
   const best = ranked[0];
-  if (!best || best.score === 0) {
+  if (!best || best.score <= 0) {
     const fallback = pages.find((page) => page.text);
     return {
       answer: isTurkishQuestion(question)
@@ -320,6 +448,10 @@ export function answerQuestion(question: string, pages: PdfPage[]): SearchResult
   if (looksLikeCv(pages)) {
     const direct = cvAnswer(question, pages);
     if (direct) return direct;
+  }
+  if (looksLikeRunbook(pages)) {
+    const runbookDirect = runbookAnswer(question, pages);
+    if (runbookDirect) return runbookDirect;
   }
   const normalizedQuestion = normalize(question);
   if (concepts.summary.some((term) => normalizedQuestion.includes(normalize(term))) ||

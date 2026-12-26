@@ -12,7 +12,8 @@ export type SearchResult = {
   page: number;
   excerpt: string;
   terms: string[];
-  kind?: "direct" | "extractive" | "not-found";
+  kind?: "direct" | "extractive" | "not-found" | "ollama";
+  model?: string;
 };
 
 export type ChatMessage = SearchResult & {
