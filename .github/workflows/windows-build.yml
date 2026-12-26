@@ -1,4 +1,4 @@
-name: Masaustu uygulamalarini derle
+name: Build & Release Folio Installers
 
 on:
   workflow_dispatch:
@@ -7,83 +7,101 @@ on:
       - "v*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
-    name: Windows x64 NSIS
+    name: Windows x64 (NSIS)
     runs-on: windows-latest
 
     steps:
-      - name: Kaynak kodu al
-        uses: actions/checkout@v5
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-      - name: Node.js kur
-        uses: actions/setup-node@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
-      - name: Rust kur
+      - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Rust onbellegini etkinlestir
+      - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri -> target
 
-      - name: JavaScript bagimliliklarini kur
+      - name: Install JS dependencies
         working-directory: desktop
         run: npm ci
 
-      - name: Windows kurulum dosyasini olustur
+      - name: Run engine tests
+        working-directory: desktop
+        run: npm run test:chat
+
+      - name: Build and upload Windows installer
         uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop
           args: --bundles nsis
-          uploadWorkflowArtifacts: true
-          workflowArtifactNamePattern: belge-ai-windows-[arch]
+          tagName: ${{ github.ref_name }}
+          releaseName: "Folio ${{ github.ref_name }}"
+          releaseBody: "Cross-platform desktop installers for Folio (macOS Apple Silicon, Windows x64, and Linux x64)."
+          releaseDraft: false
+          prerelease: false
 
   build-macos:
-    name: macOS Apple Silicon DMG
+    name: macOS Apple Silicon (DMG)
     runs-on: macos-15
 
     steps:
-      - name: Kaynak kodu al
-        uses: actions/checkout@v5
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-      - name: Node.js kur
-        uses: actions/setup-node@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
-      - name: Rust kur
+      - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Rust onbellegini etkinlestir
+      - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri -> target
 
-      - name: JavaScript bagimliliklarini kur
+      - name: Install JS dependencies
         working-directory: desktop
         run: npm ci
 
-      - name: macOS disk imajini olustur
+      - name: Run engine tests
+        working-directory: desktop
+        run: npm run test:chat
+
+      - name: Build and upload macOS DMG
         uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop
           args: --bundles dmg
-          uploadWorkflowArtifacts: true
-          workflowArtifactNamePattern: belge-ai-macos-[arch]
+          tagName: ${{ github.ref_name }}
+          releaseName: "Folio ${{ github.ref_name }}"
+          releaseBody: "Cross-platform desktop installers for Folio (macOS Apple Silicon, Windows x64, and Linux x64)."
+          releaseDraft: false
+          prerelease: false
 
-      - name: macOS imzasini ve disk imajini dogrula
+      - name: Verify macOS DMG and signature
         shell: bash
         run: |
-          dmg_path=$(find desktop/src-tauri/target/release/bundle/dmg -maxdepth 1 -name 'BelgeAI_*.dmg' -print -quit)
+          dmg_path=$(find desktop/src-tauri/target/release/bundle/dmg -maxdepth 1 -name 'Folio_*.dmg' -print -quit)
           test -n "$dmg_path"
           hdiutil verify "$dmg_path"
 
@@ -95,4 +113,53 @@ jobs:
           trap cleanup EXIT
 
           hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg_path"
-          codesign --verify --deep --strict --verbose=2 "$mount_dir/BelgeAI.app"
+          codesign --verify --deep --strict --verbose=2 "$mount_dir/Folio.app"
+
+  build-linux:
+    name: Linux x64 (AppImage & deb)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Install JS dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Run engine tests
+        working-directory: desktop
+        run: npm run test:chat
+
+      - name: Build and upload Linux packages
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+          args: --bundles deb,appimage
+          tagName: ${{ github.ref_name }}
+          releaseName: "Folio ${{ github.ref_name }}"
+          releaseBody: "Cross-platform desktop installers for Folio (macOS Apple Silicon, Windows x64, and Linux x64)."
+          releaseDraft: false
+          prerelease: false
